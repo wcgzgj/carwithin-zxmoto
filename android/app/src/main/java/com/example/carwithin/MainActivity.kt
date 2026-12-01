@@ -96,6 +96,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
@@ -633,6 +634,7 @@ class MainActivity : ComponentActivity() {
     private fun Output(service: ProjectionService, state: ProjectionState) {
         var editingArea by remember(state.model) { mutableStateOf(false) }
         var editingAddress by remember(state.model) { mutableStateOf(false) }
+        var editingHotspot by remember(state.model) { mutableStateOf(false) }
         Group("输出设置") {
             ModelSelector(service, state)
             Rule()
@@ -643,6 +645,9 @@ class MainActivity : ComponentActivity() {
                 Rule()
                 Setting(Icons.Outlined.Share, Indigo, "仪表地址", service.instrumentAddress(),
                     enabled = !state.outputRunning) { editingAddress = true }
+                Rule()
+                Setting(Icons.Outlined.Search, Blue, "仪表热点", service.hotspotSsid().ifEmpty { "未设置" },
+                    enabled = !state.outputRunning) { editingHotspot = true }
                 Rule()
                 Setting(Icons.Outlined.Search, Blue, "使用当前 Wi-Fi 网关", enabled = !state.outputRunning) {
                     service.saveInstrumentAddress("")
@@ -703,6 +708,73 @@ class MainActivity : ComponentActivity() {
                 editingAddress = false
             }
         }
+        if (editingHotspot) {
+            HotspotDialog(
+                initialSsid = service.hotspotSsid(),
+                initialPassword = service.hotspotPassword(),
+                joined = service.hotspotJoined(),
+                dismiss = { editingHotspot = false },
+                apply = { ssid, password ->
+                    service.connectHotspot(ssid, password)
+                    editingHotspot = false
+                },
+                forget = {
+                    service.leaveHotspot()
+                    editingHotspot = false
+                },
+            )
+        }
+    }
+
+    @Composable
+    private fun HotspotDialog(
+        initialSsid: String,
+        initialPassword: String,
+        joined: Boolean,
+        dismiss: () -> Unit,
+        apply: (String, String) -> Unit,
+        forget: () -> Unit,
+    ) {
+        var ssid by remember { mutableStateOf(initialSsid) }
+        var password by remember { mutableStateOf(initialPassword) }
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text("加入仪表热点") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = ssid,
+                        onValueChange = { ssid = it.trim() },
+                        singleLine = true,
+                        label = { Text("热点名称（SSID）") },
+                        placeholder = { Text("ZXMOTO-xxxxxx") },
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        singleLine = true,
+                        label = { Text("密码（开放热点留空）") },
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                    Text("张雪车机的热点只能在应用内申请接入，系统 WLAN 列表里连不上；系统弹出确认框时请点允许。密码只保存在本机应用私有存储。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (joined) {
+                        Text("当前已加入该热点", color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { apply(ssid, password) }) { Text(if (joined) "重新连接" else "连接") }
+            },
+            dismissButton = {
+                Row {
+                    if (joined) TextButton(onClick = forget) { Text("断开") }
+                    TextButton(onClick = dismiss) { Text("取消") }
+                }
+            },
+        )
     }
 
     @Composable

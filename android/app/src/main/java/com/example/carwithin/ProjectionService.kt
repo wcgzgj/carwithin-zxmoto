@@ -54,6 +54,7 @@ class ProjectionService : Service() {
     private val mutableState = MutableStateFlow(ProjectionState())
     internal val state = mutableState.asStateFlow()
     private val preview = VideoPreview()
+    private val wifiJoiner by lazy { WifiJoiner(this) }
     private var previewSurface: Surface? = null
     private lateinit var p2p: P2pController
     internal lateinit var vehicleBle: NinebotVehicleBle
@@ -143,18 +144,51 @@ class ProjectionService : Service() {
 
     internal fun disconnect() = p2p.disconnect()
 
+    /** 优先用 App 自己申请加入的仪表热点；其次任意已连接的 Wi-Fi。 */
     private fun wifiNetwork(): Network? {
+        wifiJoiner.network?.let { return it }
         val manager = getSystemService(ConnectivityManager::class.java) ?: return null
         return manager.allNetworks.firstOrNull { network ->
             manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
         }
     }
 
-    private fun wifiGateway(): Inet4Address? {
-        val network = wifiNetwork() ?: return null
+    private fun gatewayOf(network: Network): Inet4Address? {
         val manager = getSystemService(ConnectivityManager::class.java) ?: return null
-        return manager.getLinkProperties(network)?.routes
-            ?.firstOrNull { it.isDefaultRoute }?.gateway as? Inet4Address
+        val link = manager.getLinkProperties(network) ?: return null
+        (link.routes.firstOrNull { it.isDefaultRoute }?.gateway as? Inet4Address)?.let { return it }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            (link.dhcpServerAddress as? Inet4Address)?.let { return it }
+        }
+        return null
+    }
+
+    private fun wifiGateway(): Inet4Address? = wifiNetwork()?.let(::gatewayOf)
+
+    internal fun hotspotJoined(): Boolean = wifiJoiner.joined
+
+    internal fun hotspotSsid(): String = settings.getString("zxmoto_ssid", null)?.trim().orEmpty()
+
+    internal fun hotspotPassword(): String = settings.getString("zxmoto_pwd", null).orEmpty()
+
+    /** 保存并申请加入仪表热点；密码只写在本机应用私有存储。 */
+    internal fun connectHotspot(ssid: String, password: String) {
+        val name = ssid.trim()
+        if (name.isEmpty()) {
+            record("请填写仪表热点名称")
+            return
+        }
+        settings.edit().putString("zxmoto_ssid", name).putString("zxmoto_pwd", password).apply()
+        wifiJoiner.join(name, password) { message ->
+            record(message)
+            refreshInstrumentConnection()
+        }
+    }
+
+    internal fun leaveHotspot() {
+        wifiJoiner.release()
+        record("已释放仪表热点请求")
+        refreshInstrumentConnection()
     }
 
     /** 手动填写的地址优先；留空就用当前 Wi-Fi 网关（仪表热点里网关就是仪表）。 */
@@ -474,6 +508,7 @@ class ProjectionService : Service() {
         source = null
         session?.close()
         vehicleBle.close()
+        wifiJoiner.release()
         p2p.close()
         receiver.shutdownNow()
         sender.shutdown()
