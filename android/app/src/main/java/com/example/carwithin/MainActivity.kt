@@ -647,7 +647,10 @@ class MainActivity : ComponentActivity() {
                     enabled = !state.outputRunning) { editingAddress = true }
                 Rule()
                 Setting(Icons.Outlined.Search, Blue, "仪表热点", service.hotspotSsid().ifEmpty { "未设置" },
-                    enabled = !state.outputRunning) { editingHotspot = true }
+                    enabled = !state.outputRunning) {
+                    if (!hasWifiPermission()) requestWifiPermission()
+                    editingHotspot = true
+                }
                 Rule()
                 Setting(Icons.Outlined.Search, Blue, "使用当前 Wi-Fi 网关", enabled = !state.outputRunning) {
                     service.saveInstrumentAddress("")
@@ -855,14 +858,18 @@ class MainActivity : ComponentActivity() {
         return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
     }
 
+    private fun requestWifiPermission() {
+        permissions.launch(
+            if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+            else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+        )
+    }
+
     private fun scan() {
         if (hasWifiPermission()) {
             wifiPermissionDenied = false
             projection?.scan()
-        } else permissions.launch(
-            if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
-            else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
-        )
+        } else requestWifiPermission()
     }
 
     override fun onDestroy() {
