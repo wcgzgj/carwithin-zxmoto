@@ -45,12 +45,7 @@ final class ZxMotoConnection implements AutoCloseable {
     ZxMotoProtocol.Parameters start() throws IOException {
         began = SystemClock.elapsedRealtime();
         lastFeedback = began;
-        Socket control = connect(controlPort);
-        controlSocket = control;
-        long zone = java.util.TimeZone.getDefault().getRawOffset() / 3_600_000L;
-        write(control, ZxMotoProtocol.timeSync(System.currentTimeMillis() / 1000, (int) zone), 2_000);
-        readControl(control);
-
+        startControlChannel();
         Socket video = connect(videoPort);
         videoSocket = video;
         CountDownLatch negotiated = new CountDownLatch(1);
@@ -59,7 +54,7 @@ final class ZxMotoConnection implements AutoCloseable {
         while (!closed && failure == null && negotiated.getCount() != 0) {
             if (SystemClock.elapsedRealtime() >= deadline) break;
             try {
-                write(video, ZxMotoProtocol.start(sourceWidth, sourceHeight), 1_000);
+                write(video, ZxMotoProtocol.start(sourceWidth, sourceHeight));
             } catch (IOException error) {
                 throw failure = error;
             }
@@ -71,13 +66,33 @@ final class ZxMotoConnection implements AutoCloseable {
             }
         }
         if (failure != null) throw failure;
-        if (parameters == null) throw new IOException("仪表未返回画面参数，请确认已进入手机互联页面");
-        try {
-            write(control, ZxMotoProtocol.activate(), 2_000);
-        } catch (IOException error) {
-            listener.log("ZXMOTO 激活消息发送失败：" + error.getMessage());
+        if (parameters == null) throw new IOException("仪表未返回画面参数（" + remote.getHostAddress() + ":" + videoPort + "），请确认已进入仪表手机互联页面");
+        Socket control = controlSocket;
+        if (control != null) {
+            try {
+                write(control, ZxMotoProtocol.activate());
+            } catch (IOException error) {
+                listener.log("ZXMOTO 激活消息发送失败：" + error.getMessage());
+            }
         }
         return parameters;
+    }
+
+    /** 控制通道只做诊断与激活；仪表没开 11113 时按 iOS 的行为继续走视频通道。 */
+    private void startControlChannel() {
+        try {
+            Socket control = connect(controlPort);
+            controlSocket = control;
+            long zone = java.util.TimeZone.getDefault().getRawOffset() / 3_600_000L;
+            write(control, ZxMotoProtocol.timeSync(System.currentTimeMillis() / 1000, (int) zone));
+            readControl(control);
+            listener.log("ZXMOTO 控制通道已连接 " + remote.getHostAddress() + ":" + controlPort);
+        } catch (IOException error) {
+            Socket failed = controlSocket;
+            controlSocket = null;
+            if (failed != null) try { failed.close(); } catch (IOException ignored) {}
+            listener.log("ZXMOTO 控制通道 " + controlPort + " 不可用，继续视频通道：" + error.getMessage());
+        }
     }
 
     /** 0x06：周期上报手机窗口像素（长边在前），官方抓包为每 2 秒。 */
@@ -113,7 +128,7 @@ final class ZxMotoConnection implements AutoCloseable {
             videoSocket = null; controlSocket = null;
         }
         if (video != null) {
-            try { write(video, ZxMotoProtocol.stop(), 200); } catch (IOException ignored) {}
+            try { write(video, ZxMotoProtocol.stop()); } catch (IOException ignored) {}
         }
         if (video != null) try { video.close(); } catch (IOException ignored) {}
         if (control != null) try { control.close(); } catch (IOException ignored) {}
@@ -128,6 +143,7 @@ final class ZxMotoConnection implements AutoCloseable {
             socket.setTcpNoDelay(true);
             socket.setKeepAlive(true);
             socket.setSendBufferSize(512 * 1024);
+            listener.log("ZXMOTO 已连接 " + remote.getHostAddress() + ":" + port);
             return socket;
         } catch (IOException error) {
             try { socket.close(); } catch (IOException ignored) {}
@@ -136,7 +152,7 @@ final class ZxMotoConnection implements AutoCloseable {
     }
 
     /** SO_TIMEOUT 只影响读；读写线程共用 socket，写路径不得改动它。 */
-    private void write(Socket socket, byte[] data, int timeoutMs) throws IOException {
+    private void write(Socket socket, byte[] data) throws IOException {
         socket.getOutputStream().write(data);
         socket.getOutputStream().flush();
     }

@@ -316,15 +316,32 @@ public final class MirrorSession {
     /** 张雪 ZXMOTO：仪表回报的尺寸/帧率/码率就是编码参数，因此握手要先于编码器创建。 */
     private void runZxMoto() {
         MediaCodec codec = null; GpuEncoderSurface gpu = null; Bitmap bitmap = null;
-        ZxMotoConnection connection = new ZxMotoConnection(directRemote, directNetwork,
-            sourceWidth > 0 ? sourceWidth : profile.width(), sourceHeight > 0 ? sourceHeight : profile.height(),
-            profile.zxmotoVideoPort(), profile.zxmotoControlPort(), listener);
-        zxmoto = connection;
+        ZxMotoConnection connection = null;
         try {
             if (stopped) return;
+            int srcWidth = sourceWidth > 0 ? sourceWidth : profile.width();
+            int srcHeight = sourceHeight > 0 ? sourceHeight : profile.height();
             listener.stats("正在连接张雪仪表 " + directRemote.getHostAddress());
-            listener.log("ZXMOTO：控制通道 " + profile.zxmotoControlPort() + "，视频通道 " + profile.zxmotoVideoPort());
-            ZxMotoProtocol.Parameters negotiated = connection.start();
+            listener.log("ZXMOTO：仪表 " + directRemote.getHostAddress() + "，控制通道 " + profile.zxmotoControlPort()
+                + "，视频通道 " + profile.zxmotoVideoPort() + "，源画布 " + srcWidth + "×" + srcHeight);
+            ZxMotoProtocol.Parameters negotiated = null;
+            IOException lastError = null;
+            for (int attempt = 1; attempt <= 3 && !stopped && negotiated == null; attempt++) {
+                connection = new ZxMotoConnection(directRemote, directNetwork, srcWidth, srcHeight,
+                    profile.zxmotoVideoPort(), profile.zxmotoControlPort(), listener);
+                zxmoto = connection;
+                try {
+                    negotiated = connection.start();
+                } catch (IOException error) {
+                    lastError = error;
+                    listener.log("ZXMOTO 第 " + attempt + "/3 次连接失败：" + error.getMessage());
+                    connection.close();
+                    connection = null;
+                    zxmoto = null;
+                    if (attempt < 3 && !stopped) Thread.sleep(1_500);
+                }
+            }
+            if (negotiated == null) throw lastError != null ? lastError : new IOException("ZXMOTO 连接失败");
             if (stopped) return;
             int width = negotiated.width(), height = negotiated.height();
             int fps = Math.min(30, Math.max(5, negotiated.fps()));
@@ -332,8 +349,11 @@ public final class MirrorSession {
             StreamProfile target = new StreamProfile(width, height, fps, bitrate, 0, profile.scale(),
                 StreamProfile.Codec.H264, 80, StreamProfile.Transport.ZXMOTO_TCP);
             source.retarget(width, height);
+            android.graphics.Point phone = phoneSize();
+            connection.sendWindow(phone.x, phone.y);
             listener.log("ZXMOTO 已协商 " + width + "×" + height + " @" + fps + "fps " + bitrate / 1_000 + "kbps（竖屏 "
-                + negotiated.portraitWidth() + "×" + negotiated.portraitHeight() + "）");
+                + negotiated.portraitWidth() + "×" + negotiated.portraitHeight() + "），已上报手机窗口 "
+                + phone.x + "×" + phone.y);
 
             MediaFormat format = MediaFormat.createVideoFormat("video/avc", target.width(), target.height());
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
@@ -376,7 +396,6 @@ public final class MirrorSession {
             java.util.List<byte[]> packets = new ArrayList<>();
             java.util.List<byte[]> sets = new ArrayList<>();
             ByteArrayOutputStream picture = new ByteArrayOutputStream();
-            android.graphics.Point phone = phoneSize();
             long partialPts = -1; boolean partialKey = false;
             byte[] csd = new byte[0];
             long began = SystemClock.elapsedRealtime(), nextFrame = began, nextWindow = began + 2_000, nextStats = began + 1_000;

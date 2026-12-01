@@ -66,6 +66,7 @@ class ProjectionService : Service() {
     private var needsVehicleNavigation = false
     private var vehicleNavigationReady = false
     private var canReconnectVehicleWifi = false
+    private var reportedAddress: String? = null
     private var pendingVehicleTarget: Target? = null
     private val settings by lazy { getSharedPreferences("projection", MODE_PRIVATE) }
 
@@ -179,6 +180,11 @@ class ProjectionService : Service() {
     private fun refreshInstrumentConnection() {
         if (!state.value.model.directTcp) return
         val address = resolveInstrumentAddress()
+        val text = address?.hostAddress
+        if (text != reportedAddress) {
+            reportedAddress = text
+            record(if (text != null) "张雪仪表地址：$text" else "未找到张雪仪表地址：请连接仪表 Wi-Fi 或手动填写 IP")
+        }
         mutableState.update {
             it.copy(
                 connected = address != null,
