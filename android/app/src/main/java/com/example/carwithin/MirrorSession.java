@@ -2,6 +2,7 @@ package com.example.carwithin;
 
 import android.graphics.*;
 import android.media.*;
+import android.net.Network;
 import android.os.*;
 import android.system.ErrnoException;
 import android.system.OsConstants;
@@ -27,10 +28,15 @@ public final class MirrorSession {
         default boolean hasFreshFrame() { return true; }
         default void submitted() {}
         default long maxReadyGapNs() { return 0; }
+        /** 仪表协商出的编码尺寸与预设不同时，由输出在开流前通知画面源。 */
+        default void retarget(int width, int height) {}
         default void close() {}
     }
     private final android.content.Context context;
     private final P2pController.Route route;
+    private final Inet4Address directRemote;
+    private final Network directNetwork;
+    private final int sourceWidth, sourceHeight;
     private final Listener listener;
     private final File capture;
     private final boolean repeatKey;
@@ -39,15 +45,31 @@ public final class MirrorSession {
     private volatile boolean stopped;
     private volatile DatagramSocket video,control;
     private volatile TailingConnection tailing;
+    private volatile ZxMotoConnection zxmoto;
 
     public MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,StreamProfile profile,FrameSource source,Listener listener) {
+        this(context,route,capture,repeatKey,profile,source,listener,null,null,0,0);
+    }
+    /** 直连仪表（张雪 ZXMOTO）：没有 Wi-Fi Direct 路由，自行给出发送地址与 CarLife 画布。 */
+    public MirrorSession(android.content.Context context,Inet4Address remote,Network network,
+                         int sourceWidth,int sourceHeight,StreamProfile profile,FrameSource source,Listener listener) {
+        this(context,null,null,false,profile,source,listener,remote,network,sourceWidth,sourceHeight);
+    }
+    private MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,
+                          StreamProfile profile,FrameSource source,Listener listener,
+                          Inet4Address remote,Network network,int sourceWidth,int sourceHeight) {
         this.context=context.getApplicationContext();this.route=route;this.capture=capture;this.repeatKey=repeatKey;this.profile=profile;this.listener=listener;
+        this.directRemote=remote;this.directNetwork=network;
+        this.sourceWidth=sourceWidth;this.sourceHeight=sourceHeight;
         this.source=source!=null?source:(canvas,paint,frame)->{
-            canvas.save();canvas.scale(profile.width()/848f,profile.height()/480f);TestPattern.draw(canvas,paint,frame,profile.fps());canvas.restore();return true;
+            float scaleX=canvas.getWidth()/848f,scaleY=canvas.getHeight()/480f;
+            canvas.save();canvas.scale(scaleX,scaleY);TestPattern.draw(canvas,paint,frame,profile.fps());canvas.restore();return true;
         };
     }
     public void stop() {
         stopped=true;
+        ZxMotoConnection session=zxmoto;
+        if(session!=null)session.close();
         TailingConnection connection=tailing;
         if(connection!=null) {
             if(profile.transport()==StreamProfile.Transport.ZEEHO_TCP)connection.cancelVideoRead();
@@ -66,6 +88,10 @@ public final class MirrorSession {
     }
     public void run() {
         if (stopped) return;
+        if(profile.transport()==StreamProfile.Transport.ZXMOTO_TCP){
+            if(directRemote==null){listener.log("ZXMOTO 缺少仪表地址，请先在输出设置中填写");listener.finished();return;}
+            runZxMoto();return;
+        }
         if(profile.transport()==StreamProfile.Transport.TAILING_TCP && route!=null){runTailing();return;}
         if(profile.codec()==StreamProfile.Codec.JPEG){runJpeg();return;}
         boolean zeeho=profile.transport()==StreamProfile.Transport.ZEEHO_TCP && route!=null;
@@ -287,6 +313,184 @@ public final class MirrorSession {
             listener.finished();
         }
     }
+    /** 张雪 ZXMOTO：仪表回报的尺寸/帧率/码率就是编码参数，因此握手要先于编码器创建。 */
+    private void runZxMoto() {
+        MediaCodec codec = null; GpuEncoderSurface gpu = null; Bitmap bitmap = null;
+        ZxMotoConnection connection = new ZxMotoConnection(directRemote, directNetwork,
+            sourceWidth > 0 ? sourceWidth : profile.width(), sourceHeight > 0 ? sourceHeight : profile.height(),
+            profile.zxmotoVideoPort(), profile.zxmotoControlPort(), listener);
+        zxmoto = connection;
+        try {
+            if (stopped) return;
+            listener.stats("正在连接张雪仪表 " + directRemote.getHostAddress());
+            listener.log("ZXMOTO：控制通道 " + profile.zxmotoControlPort() + "，视频通道 " + profile.zxmotoVideoPort());
+            ZxMotoProtocol.Parameters negotiated = connection.start();
+            if (stopped) return;
+            int width = negotiated.width(), height = negotiated.height();
+            int fps = Math.min(30, Math.max(5, negotiated.fps()));
+            int bitrate = Math.min(8_000_000, Math.max(250_000, negotiated.bitrateKbps() * 1_000));
+            StreamProfile target = new StreamProfile(width, height, fps, bitrate, 0, profile.scale(),
+                StreamProfile.Codec.H264, 80, StreamProfile.Transport.ZXMOTO_TCP);
+            source.retarget(width, height);
+            listener.log("ZXMOTO 已协商 " + width + "×" + height + " @" + fps + "fps " + bitrate / 1_000 + "kbps（竖屏 "
+                + negotiated.portraitWidth() + "×" + negotiated.portraitHeight() + "）");
+
+            MediaFormat format = MediaFormat.createVideoFormat("video/avc", target.width(), target.height());
+            format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+            format.setInteger(MediaFormat.KEY_BIT_RATE, target.bitrate());
+            format.setInteger(MediaFormat.KEY_FRAME_RATE, target.fps());
+            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+            format.setInteger(MediaFormat.KEY_PRIORITY, 0);
+            format.setInteger(MediaFormat.KEY_LATENCY, 1);
+            if (Build.VERSION.SDK_INT >= 29) format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
+            format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
+            int level = target.avcLevel();
+            format.setInteger(MediaFormat.KEY_LEVEL, level == 30 ? MediaCodecInfo.CodecProfileLevel.AVCLevel3
+                : level == 31 ? MediaCodecInfo.CodecProfileLevel.AVCLevel31 : MediaCodecInfo.CodecProfileLevel.AVCLevel4);
+            String name = new MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(format);
+            try {
+                if (name == null) throw new IllegalStateException("没有 Surface H.264 编码器");
+                codec = MediaCodec.createByCodecName(name);
+                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                gpu = new GpuEncoderSurface(codec.createInputSurface(), target.width(), target.height());
+                codec.start();
+            } catch (Exception error) {
+                if (gpu != null) { gpu.close(); gpu = null; }
+                if (codec != null) { codec.release(); codec = null; }
+                listener.log("ZXMOTO Surface 输入不可用，回退 YUV：" + error.getMessage());
+                format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
+                name = new MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(format);
+                if (name == null) throw new IllegalStateException("手机没有支持此配置的 H.264 编码器");
+                codec = MediaCodec.createByCodecName(name);
+                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                codec.start();
+            }
+
+            bitmap = Bitmap.createBitmap(target.width(), target.height(), Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bitmap);
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+            int[] rgb = gpu == null ? new int[target.width() * target.height()] : null;
+            byte[] yRow = gpu == null ? new byte[target.width()] : null;
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            ByteArrayOutputStream partial = new ByteArrayOutputStream();
+            java.util.List<byte[]> packets = new ArrayList<>();
+            java.util.List<byte[]> sets = new ArrayList<>();
+            ByteArrayOutputStream picture = new ByteArrayOutputStream();
+            android.graphics.Point phone = phoneSize();
+            long partialPts = -1; boolean partialKey = false;
+            byte[] csd = new byte[0];
+            long began = SystemClock.elapsedRealtime(), nextFrame = began, nextWindow = began + 2_000, nextStats = began + 1_000;
+            long firstPts = -1;
+            int frames = 0, statFrames = 0, pending = 0;
+            while (!stopped) {
+                long now = SystemClock.elapsedRealtime();
+                connection.checkHealth();
+                if (now >= nextWindow) {
+                    connection.sendWindow(phone.x, phone.y);
+                    nextWindow = now + 2_000;
+                }
+                if (now >= nextFrame && source.hasFreshFrame()) {
+                    int input = source.draw(canvas, paint, frames) ? (gpu != null ? 0 : codec.dequeueInputBuffer(0)) : -1;
+                    if (input >= 0) {
+                        long pts = (now - began) * 1_000;
+                        if (gpu != null) gpu.submit(bitmap, pts, source.freshFrame());
+                        else {
+                            bitmap.getPixels(rgb, 0, target.width(), 0, 0, target.width(), target.height());
+                            Image image = codec.getInputImage(input);
+                            if (image == null) throw new IllegalStateException("编码器未提供 YUV 输入图像，需适配此手机输入格式");
+                            try { writeYuv(image, rgb, target.width(), target.height(), yRow); } finally { image.close(); }
+                            codec.queueInputBuffer(input, 0, target.width() * target.height() * 3 / 2, pts, 0);
+                        }
+                        source.submitted();
+                        pending++;
+                        nextFrame = FramePacing.nextDeadline(now, nextFrame, target.fps());
+                    }
+                }
+                int output;
+                while ((output = codec.dequeueOutputBuffer(info, 0)) != MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    if (output == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        MediaFormat actual = codec.getOutputFormat();
+                        csd = new byte[0];
+                        for (String key : new String[]{"csd-0", "csd-1"})
+                            if (actual.containsKey(key)) csd = Avc.join(csd, Avc.annexB(Avc.bytes(actual.getByteBuffer(key))));
+                        continue;
+                    }
+                    if (output < 0) continue;
+                    byte[] data;
+                    try {
+                        ByteBuffer buffer = codec.getOutputBuffer(output);
+                        if (buffer == null || info.size == 0) continue;
+                        buffer.position(info.offset); buffer.limit(info.offset + info.size);
+                        data = Avc.bytes(buffer);
+                    } finally { codec.releaseOutputBuffer(output, false); }
+                    if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) { csd = Avc.annexB(data); continue; }
+                    boolean key = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
+                    if (partial.size() > 0 && partialPts != info.presentationTimeUs) throw new IllegalStateException("编码器分片 PTS 不一致");
+                    partialPts = info.presentationTimeUs; partialKey |= key;
+                    partial.write(data, 0, data.length);
+                    if ((info.flags & MediaCodec.BUFFER_FLAG_PARTIAL_FRAME) != 0) continue;
+                    data = Avc.annexB(partial.toByteArray()); partial.reset();
+                    key = partialKey || Avc.hasNal(data, 5); partialKey = false;
+                    if (key) {
+                        data = Avc.join(csd, data);
+                        if (Avc.parameterSet(data, 7) == null || Avc.parameterSet(data, 8) == null)
+                            throw new IllegalStateException("关键帧缺少 SPS/PPS");
+                    }
+                    if (firstPts < 0) firstPts = info.presentationTimeUs;
+                    long milliseconds = Math.max(0, (info.presentationTimeUs - firstPts) / 1_000);
+                    packets.clear();
+                    if (key) {
+                        sets.clear();
+                        picture.reset();
+                        ZxMotoProtocol.split(data, sets, picture);
+                        if (sets.isEmpty()) {
+                            throw new IllegalStateException("关键帧缺少参数集");
+                        }
+                        for (byte[] set : sets) packets.add(ZxMotoProtocol.video(set, milliseconds));
+                        if (picture.size() > 0) packets.add(ZxMotoProtocol.video(picture.toByteArray(), milliseconds));
+                    } else {
+                        packets.add(ZxMotoProtocol.video(data, milliseconds));
+                    }
+                    connection.send(packets.toArray(new byte[0][]));
+                    pending = Math.max(0, pending - 1);
+                    frames++; statFrames++;
+                }
+                if (now >= nextStats) {
+                    listener.stats("张雪仪表发送中 · " + statFrames + " 帧/秒 · " + target.width() + "×" + target.height()
+                        + " " + target.fps() + "fps " + target.bitrate() / 1_000 + "kbps");
+                    listener.log("ZXMOTO 累计 " + frames + " 帧");
+                    statFrames = 0; nextStats = now + 1_000;
+                }
+                // 有编码任务时 1 ms 轮询；空闲时最多 8 ms 一次，减少唤醒与耗电。
+                long sleepMs = 1;
+                if (pending == 0) {
+                    long untilFrame = source.hasFreshFrame() ? Math.max(1, nextFrame - now) : 8;
+                    sleepMs = Math.max(1, Math.min(8, Math.min(untilFrame, Math.min(nextWindow - now, nextStats - now))));
+                }
+                LockSupport.parkNanos(sleepMs * 1_000_000L);
+            }
+            listener.log("ZXMOTO 发送结束，共 " + frames + " 帧");
+        } catch (Exception error) {
+            if (!stopped) listener.log("ZXMOTO 会话失败：" + error.getClass().getSimpleName() + " / " + error.getMessage());
+        } finally {
+            connection.close(); zxmoto = null;
+            if (codec != null) { try { codec.stop(); } catch (Exception ignored) {} codec.release(); }
+            if (gpu != null) gpu.close();
+            if (bitmap != null) bitmap.recycle();
+            source.close();
+            listener.finished();
+        }
+    }
+
+    /** 0x06 上报手机横屏像素尺寸，按官方抓包取真实分辨率。 */
+    private android.graphics.Point phoneSize() {
+        android.graphics.Point size = new android.graphics.Point();
+        android.view.WindowManager windows = (android.view.WindowManager) context.getSystemService(android.content.Context.WINDOW_SERVICE);
+        if (windows != null) try { windows.getDefaultDisplay().getRealSize(size); } catch (Exception ignored) {}
+        if (size.x <= 0 || size.y <= 0) { size.x = 1080; size.y = 2400; }
+        return size;
+    }
+
     private static boolean isTransientJpegSocketError(Exception error) {
         if (error instanceof PortUnreachableException || error instanceof NoRouteToHostException) return true;
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {

@@ -13,6 +13,7 @@ internal class SurfaceAvcDecoder(private val callbackHandler: Handler) {
     private var codec: MediaCodec? = null
     @Volatile private var activeDecoder: MediaCodec? = null
     private val rendered = AtomicLong()
+    private val bufferInfo = MediaCodec.BufferInfo()
     val framesRendered: Long get() = rendered.get()
     val needsKeyFrame: Boolean get() = surface?.isValid == true && codec == null
     var dropped = 0L
@@ -69,7 +70,7 @@ internal class SurfaceAvcDecoder(private val callbackHandler: Handler) {
     }
 
     private fun drain(decoder: MediaCodec) {
-        val info = MediaCodec.BufferInfo()
+        val info = bufferInfo
         while (true) {
             val index = decoder.dequeueOutputBuffer(info, 0)
             if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {

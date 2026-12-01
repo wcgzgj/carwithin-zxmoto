@@ -95,6 +95,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
@@ -631,13 +632,22 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Output(service: ProjectionService, state: ProjectionState) {
         var editingArea by remember(state.model) { mutableStateOf(false) }
+        var editingAddress by remember(state.model) { mutableStateOf(false) }
         Group("输出设置") {
             ModelSelector(service, state)
             Rule()
             Setting(Icons.Outlined.Build, Gray, "显示区域", enabled = !state.outputRunning) { editingArea = true }
             Rule()
             Setting(Icons.Outlined.CheckCircle, Blue, state.connection)
-            if (!state.connected && !state.connecting) {
+            if (state.model.directTcp) {
+                Rule()
+                Setting(Icons.Outlined.Share, Indigo, "仪表地址", service.instrumentAddress(),
+                    enabled = !state.outputRunning) { editingAddress = true }
+                Rule()
+                Setting(Icons.Outlined.Search, Blue, "使用当前 Wi-Fi 网关", enabled = !state.outputRunning) {
+                    service.saveInstrumentAddress("")
+                }
+            } else if (!state.connected && !state.connecting) {
                 Rule()
                 Setting(Icons.Outlined.Search, Blue, "扫描仪表", onClick = ::scan)
                 if (wifiPermissionDenied) {
@@ -656,7 +666,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
             }
-            if (state.connected || state.connecting) {
+            if (!state.model.directTcp && (state.connected || state.connecting)) {
                 Rule()
                 Setting(Icons.Outlined.Close, Red, "断开仪表", onClick = service::disconnect)
             }
@@ -675,14 +685,49 @@ class MainActivity : ComponentActivity() {
                 Setting(ImageVector.vectorResource(R.drawable.ic_test_grid), Orange, "动态测试图", enabled = state.connected) { service.startOutput(true) }
             }
         }
-        Text("让仪表进入投屏模式，再扫描并选择对应设备。", Modifier.padding(horizontal = 8.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Text(
+            if (state.model.directTcp) "先让手机加入仪表 Wi-Fi，并让仪表进入手机互联页面；地址留空时使用当前 Wi-Fi 网关。"
+            else "让仪表进入投屏模式，再扫描并选择对应设备。",
+            Modifier.padding(horizontal = 8.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+        )
         if (editingArea) {
             OutputDisplayAreaDialog(state.model, service.displayArea(state.model), dismiss = { editingArea = false }) {
                 service.saveDisplayArea(state.model, it)
                 editingArea = false
             }
         }
+        if (editingAddress) {
+            InstrumentAddressDialog(service.instrumentAddress(), dismiss = { editingAddress = false }) { address ->
+                service.saveInstrumentAddress(address)
+                editingAddress = false
+            }
+        }
+    }
+
+    @Composable
+    private fun InstrumentAddressDialog(initial: String, dismiss: () -> Unit, apply: (String) -> Unit) {
+        var text by remember { mutableStateOf(if (initial == "未找到") "" else initial) }
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text("张雪仪表地址") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { input -> text = input.filter { it.isDigit() || it == '.' } },
+                        singleLine = true,
+                        label = { Text("IPv4 地址") },
+                        placeholder = { Text("192.168.21.1") },
+                    )
+                    Text("留空则使用当前 Wi-Fi 的默认网关；张雪仪表热点中，网关即仪表地址。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = { TextButton(onClick = { apply(text) }) { Text("保存") } },
+            dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
+        )
     }
 
     @Composable

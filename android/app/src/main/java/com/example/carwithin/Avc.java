@@ -19,6 +19,11 @@ public final class Avc {
         }
         return out.toByteArray();
     }
+    /** 已经是 Annex-B 时直接返回入参（调用方只读），避免每帧整帧拷贝。 */
+    public static byte[] annexBView(byte[] bytes) {
+        if (bytes.length == 0 || startLength(bytes, 0) > 0) return bytes;
+        return annexB(bytes);
+    }
     public static byte[] bytes(ByteBuffer b) {ByteBuffer c=b.duplicate();byte[] out=new byte[c.remaining()];c.get(out);return out;}
     public static boolean hasNal(byte[] b,int type) {
         for(int i=0;i<b.length-3;i++) {

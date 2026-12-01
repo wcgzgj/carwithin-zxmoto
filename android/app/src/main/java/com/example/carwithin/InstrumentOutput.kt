@@ -6,20 +6,26 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.net.Network
+import java.net.Inet4Address
 
 internal enum class InstrumentModel(val title: String, val profile: StreamProfile) {
     NINEBOT_JPEG("九号 4.3 寸", StreamProfile.jpeg43()),
     NINEBOT_FIVE("九号 5 寸", StreamProfile.defaults()),
     NINEBOT_SEVEN("九号 7 寸（实验）", StreamProfile.sevenInch()),
     TAILING("台铃 4.3 寸", StreamProfile.tailing43()),
-    ZEEHO("极核 6.2 寸", StreamProfile.zeeho62());
+    ZEEHO("极核 6.2 寸", StreamProfile.zeeho62()),
+    ZXMOTO("张雪 500RR / 820（实验）", StreamProfile.zxmoto());
 
+    /** 张雪由手机连仪表热点后主动建 TCP，不走 Wi-Fi Direct。 */
+    val directTcp get() = this == ZXMOTO
     val supportsVehicleBle get() = this == NINEBOT_JPEG || this == NINEBOT_FIVE || this == NINEBOT_SEVEN
 
     fun matches(name: String?) = when (this) {
         NINEBOT_SEVEN -> name?.matches(Regex("DIRECT-[A-Za-z0-9]{8}")) == true
         TAILING -> DeviceCatalog.tailingCandidate(name)
         ZEEHO -> DeviceCatalog.zeehoCandidate(name)
+        ZXMOTO -> false
         else -> DeviceCatalog.ninebotCandidate(name)
     }
 }
@@ -54,19 +60,38 @@ internal class VideoPreview {
         private var drawn = -1L
         private var fresh = false
         private var updates = 0L
+        private var targetWidth = 0
+        private var targetHeight = 0
         private val area = RectF()
+
+        /** 仪表协商出的编码尺寸可能和预设不同，按比例重映射显示区域。 */
+        override fun retarget(width: Int, height: Int) {
+            synchronized(this@VideoPreview) {
+                if (width == targetWidth && height == targetHeight) return
+                targetWidth = width
+                targetHeight = height
+                drawn = -1L
+            }
+        }
 
         override fun draw(canvas: Canvas, paint: Paint, frame: Int): Boolean = synchronized(this@VideoPreview) {
             val picture = bitmap ?: return@synchronized false
             if (drawn != serial) {
-                val usableWidth = profile.width() - displayArea.left - displayArea.right
-                val usableHeight = profile.height() - displayArea.top - displayArea.bottom
+                val width = if (targetWidth > 0) targetWidth else canvas.width
+                val height = if (targetHeight > 0) targetHeight else canvas.height
+                val sx = width.toFloat() / profile.width()
+                val sy = height.toFloat() / profile.height()
+                val left = (displayArea.left * sx).toInt()
+                val right = (displayArea.right * sx).toInt()
+                val top = (displayArea.top * sy).toInt()
+                val bottom = (displayArea.bottom * sy).toInt()
+                val usableWidth = width - left - right
+                val usableHeight = height - top - bottom
                 val bounds = profile.rect(picture.width, picture.height, usableWidth, usableHeight)
-                area.set(displayArea.left + bounds[0], displayArea.top + bounds[1],
-                    displayArea.left + bounds[2], displayArea.top + bounds[3])
+                area.set(left + bounds[0], top + bounds[1], left + bounds[2], top + bounds[3])
                 canvas.drawColor(Color.BLACK)
                 canvas.save()
-                canvas.clipRect(displayArea.left, displayArea.top, profile.width() - displayArea.right, profile.height() - displayArea.bottom)
+                canvas.clipRect(left, top, width - right, height - bottom)
                 canvas.drawBitmap(picture, null, area, this@VideoPreview.paint)
                 canvas.restore()
                 drawn = serial
@@ -85,27 +110,48 @@ internal class VideoPreview {
     }
 }
 
+/**
+ * 一路仪表输出。P2P 仪表传 [route]；张雪这类直连仪表传 [direct] + [directNetwork]，
+ * 并用 CarLife 画布尺寸作为启动协商的源尺寸。
+ */
 internal class InstrumentOutput(
     context: Context,
-    route: P2pController.Route,
+    route: P2pController.Route?,
+    direct: Inet4Address?,
+    directNetwork: Network?,
     profile: StreamProfile,
     preview: VideoPreview?,
     displayArea: OutputDisplayArea,
+    sourceWidth: Int,
+    sourceHeight: Int,
     onStatus: (String) -> Unit,
     onLog: (String) -> Unit,
     onFinished: (String?) -> Unit,
 ) {
-    private val session = MirrorSession(context, route, null, false, profile, preview?.source(profile, displayArea), object : MirrorSession.Listener {
+    private val listener = object : MirrorSession.Listener {
         override fun log(message: String) {
             if (!message.startsWith("FPS：") && !message.startsWith("手机耗时") &&
                 !message.startsWith("新来源帧") && !message.startsWith("封包/发送") &&
                 !message.startsWith("节奏：") && !message.startsWith("RTCP #") &&
                 !message.startsWith("KCP待确认")) onLog(message)
         }
+
         override fun stats(message: String) = onStatus(message)
         override fun finished() = onFinished(null)
         override fun finished(reason: String?) = onFinished(reason)
-    })
+    }
+
+    private val session = if (direct != null) {
+        MirrorSession(
+            context, direct, directNetwork, sourceWidth, sourceHeight,
+            profile, preview?.source(profile, displayArea), listener,
+        )
+    } else {
+        MirrorSession(
+            context, requireNotNull(route), null, false,
+            profile, preview?.source(profile, displayArea), listener,
+        )
+    }
 
     fun run() = session.run()
     fun stop() = session.stop()

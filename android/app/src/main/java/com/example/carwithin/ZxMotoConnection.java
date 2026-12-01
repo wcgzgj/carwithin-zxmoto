@@ -1,0 +1,204 @@
+package com.example.carwithin;
+
+import android.net.Network;
+import android.os.SystemClock;
+
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * 张雪 ZXMOTO（Erya AVC 分支）TCP 会话。手机是客户端：
+ * 控制通道 TCP 11113 收 45 59 JSON 帧；视频通道 TCP 11111 发 AA BB CC 帧。
+ * 仪表的 OK 参数、TP 触控和 0x0F 心跳都从视频通道回来。
+ */
+final class ZxMotoConnection implements AutoCloseable {
+    private static final int START_RETRY_MS = 500;
+    private static final long NEGOTIATE_TIMEOUT_MS = 10_000;
+    private static final long FEEDBACK_TIMEOUT_MS = 12_000;
+
+    private final Inet4Address remote;
+    private final Network network;
+    private final int sourceWidth, sourceHeight, videoPort, controlPort;
+    private final MirrorSession.Listener listener;
+    private final Object writeLock = new Object();
+
+    private volatile Socket videoSocket, controlSocket;
+    private volatile boolean closed;
+    private volatile IOException failure;
+    private volatile boolean heartbeatSeen;
+    private volatile long lastFeedback;
+    private long began;
+    private ZxMotoProtocol.Parameters parameters;
+
+    ZxMotoConnection(Inet4Address remote, Network network,
+                     int sourceWidth, int sourceHeight, int videoPort, int controlPort,
+                     MirrorSession.Listener listener) {
+        this.remote = remote; this.network = network;
+        this.sourceWidth = sourceWidth; this.sourceHeight = sourceHeight;
+        this.videoPort = videoPort; this.controlPort = controlPort;
+        this.listener = listener;
+    }
+
+    ZxMotoProtocol.Parameters start() throws IOException {
+        began = SystemClock.elapsedRealtime();
+        lastFeedback = began;
+        Socket control = connect(controlPort);
+        controlSocket = control;
+        long zone = java.util.TimeZone.getDefault().getRawOffset() / 3_600_000L;
+        write(control, ZxMotoProtocol.timeSync(System.currentTimeMillis() / 1000, (int) zone), 2_000);
+        readControl(control);
+
+        Socket video = connect(videoPort);
+        videoSocket = video;
+        CountDownLatch negotiated = new CountDownLatch(1);
+        readFeedback(video, negotiated);
+        long deadline = began + NEGOTIATE_TIMEOUT_MS;
+        while (!closed && failure == null && negotiated.getCount() != 0) {
+            if (SystemClock.elapsedRealtime() >= deadline) break;
+            try {
+                write(video, ZxMotoProtocol.start(sourceWidth, sourceHeight), 1_000);
+            } catch (IOException error) {
+                throw failure = error;
+            }
+            try {
+                if (negotiated.await(START_RETRY_MS, TimeUnit.MILLISECONDS)) break;
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("ZXMOTO 协商被中断", interrupted);
+            }
+        }
+        if (failure != null) throw failure;
+        if (parameters == null) throw new IOException("仪表未返回画面参数，请确认已进入手机互联页面");
+        try {
+            write(control, ZxMotoProtocol.activate(), 2_000);
+        } catch (IOException error) {
+            listener.log("ZXMOTO 激活消息发送失败：" + error.getMessage());
+        }
+        return parameters;
+    }
+
+    /** 0x06：周期上报手机窗口像素（长边在前），官方抓包为每 2 秒。 */
+    void sendWindow(int width, int height) throws IOException {
+        send(ZxMotoProtocol.windowSize(width, height));
+    }
+
+    /** 关键帧时参数集各自成包，画面单独一包；一次 write 保证访问单元连续。 */
+    void send(byte[]... packets) throws IOException {
+        Socket socket = videoSocket;
+        if (socket == null) throw new IOException("ZXMOTO 视频通道未连接");
+        checkHealth();
+        synchronized (writeLock) {
+            OutputStream out = socket.getOutputStream();
+            for (byte[] packet : packets) out.write(packet);
+            out.flush();
+        }
+    }
+
+    void checkHealth() throws IOException {
+        if (closed) throw new IOException("ZXMOTO 会话已停止");
+        if (failure != null) throw failure;
+        if (heartbeatSeen && SystemClock.elapsedRealtime() - lastFeedback > FEEDBACK_TIMEOUT_MS)
+            throw new IOException("ZXMOTO 仪表心跳超时");
+    }
+
+    public void close() {
+        Socket video, control;
+        synchronized (writeLock) {
+            if (closed) return;
+            closed = true;
+            video = videoSocket; control = controlSocket;
+            videoSocket = null; controlSocket = null;
+        }
+        if (video != null) {
+            try { write(video, ZxMotoProtocol.stop(), 200); } catch (IOException ignored) {}
+        }
+        if (video != null) try { video.close(); } catch (IOException ignored) {}
+        if (control != null) try { control.close(); } catch (IOException ignored) {}
+    }
+
+    private Socket connect(int port) throws IOException {
+        Socket socket = new Socket();
+        try {
+            if (network != null) network.bindSocket(socket);
+            socket.connect(new InetSocketAddress(remote, port), 3_000);
+            socket.setSoTimeout(0);
+            socket.setTcpNoDelay(true);
+            socket.setKeepAlive(true);
+            socket.setSendBufferSize(512 * 1024);
+            return socket;
+        } catch (IOException error) {
+            try { socket.close(); } catch (IOException ignored) {}
+            throw new IOException("连接仪表 " + remote.getHostAddress() + ":" + port + " 失败：" + error.getMessage(), error);
+        }
+    }
+
+    /** SO_TIMEOUT 只影响读；读写线程共用 socket，写路径不得改动它。 */
+    private void write(Socket socket, byte[] data, int timeoutMs) throws IOException {
+        socket.getOutputStream().write(data);
+        socket.getOutputStream().flush();
+    }
+
+    private void readFeedback(Socket video, CountDownLatch negotiated) {
+        Thread thread = new Thread(() -> {
+            try {
+                InputStream in = video.getInputStream();
+                while (!closed) {
+                    ZxMotoProtocol.Reply reply = ZxMotoProtocol.read(in);
+                    if (reply.kind() == ZxMotoProtocol.Kind.PARAMETERS) {
+                        parameters = reply.parameters();
+                        negotiated.countDown();
+                    } else if (reply.kind() == ZxMotoProtocol.Kind.TOUCH) {
+                        listener.log("ZXMOTO 触控 " + ZxMotoProtocol.hex(reply.touch(), 13) + "（暂不转发）");
+                    } else {
+                        String text = reply.text();
+                        if (text.contains("ver")) {
+                            heartbeatSeen = true;
+                            lastFeedback = SystemClock.elapsedRealtime();
+                        } else if (text.contains("ack") || text.contains("timestamp")) {
+                            lastFeedback = SystemClock.elapsedRealtime();
+                        } else {
+                            listener.log("ZXMOTO 反馈 " + text);
+                        }
+                    }
+                }
+            } catch (Exception error) {
+                if (!closed) fail(error instanceof IOException ? (IOException) error : new IOException(error));
+            }
+        }, "CarWithin.zxmoto.video");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private void readControl(Socket control) {
+        Thread thread = new Thread(() -> {
+            try {
+                InputStream in = control.getInputStream();
+                while (!closed) {
+                    if (in.read() != 0x45 || in.read() != 0x59) continue;
+                    byte[] head = ZxMotoProtocol.exact(in, 8);
+                    int jsonLength = ((head[0] & 0xFF) << 24) | ((head[1] & 0xFF) << 16) | ((head[2] & 0xFF) << 8) | (head[3] & 0xFF);
+                    int extraLength = ((head[4] & 0xFF) << 24) | ((head[5] & 0xFF) << 16) | ((head[6] & 0xFF) << 8) | (head[7] & 0xFF);
+                    if (jsonLength < 0 || jsonLength > 64 * 1_024 || extraLength < 0 || extraLength > 64 * 1_024) {
+                        throw new IOException("ZXMOTO 控制帧长度异常");
+                    }
+                    byte[] body = ZxMotoProtocol.exact(in, jsonLength + extraLength);
+                    listener.log("ZXMOTO 消息 " + new String(body, 0, jsonLength, StandardCharsets.UTF_8));
+                }
+            } catch (Exception error) {
+                if (!closed) fail(error instanceof IOException ? (IOException) error : new IOException(error));
+            }
+        }, "CarWithin.zxmoto.control");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private void fail(IOException error) {
+        if (failure == null) failure = error;
+        Socket video = videoSocket, control = controlSocket;
+        if (video != null) try { video.close(); } catch (IOException ignored) {}
+        if (control != null) try { control.close(); } catch (IOException ignored) {}
+    }
+}

@@ -7,6 +7,9 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.wifi.p2p.WifiP2pDevice
 import android.os.Binder
 import android.os.Handler
@@ -19,6 +22,8 @@ import com.example.carwithin.vendor.media.H264Decoder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.concurrent.Executors
 
 internal data class ProjectionState(
@@ -100,6 +105,7 @@ class ProjectionService : Service() {
                 mutableState.update { it.copy(connection = message, connecting = connecting) }
             }
         })
+        if (state.value.model.directTcp) refreshInstrumentConnection()
         val notifications = getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, "投屏会话", NotificationManager.IMPORTANCE_LOW))
     }
@@ -120,6 +126,8 @@ class ProjectionService : Service() {
         if (state.value.connecting || route != null || needsVehicleNavigation) return
         mutableState.update { it.copy(model = model) }
         settings.edit().putString("model", model.name).apply()
+        if (model.directTcp) refreshInstrumentConnection()
+        else mutableState.update { it.copy(connected = false) }
     }
 
     internal fun connect(device: WifiP2pDevice) {
@@ -133,6 +141,51 @@ class ProjectionService : Service() {
     }
 
     internal fun disconnect() = p2p.disconnect()
+
+    private fun wifiNetwork(): Network? {
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return null
+        return manager.allNetworks.firstOrNull { network ->
+            manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
+    }
+
+    private fun wifiGateway(): Inet4Address? {
+        val network = wifiNetwork() ?: return null
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return null
+        return manager.getLinkProperties(network)?.routes
+            ?.firstOrNull { it.isDefaultRoute }?.gateway as? Inet4Address
+    }
+
+    /** 手动填写的地址优先；留空就用当前 Wi-Fi 网关（仪表热点里网关就是仪表）。 */
+    internal fun resolveInstrumentAddress(): Inet4Address? {
+        val text = settings.getString("zxmoto_ip", null)?.trim().orEmpty()
+        if (text.isNotEmpty()) {
+            val manual = runCatching { InetAddress.getByName(text) as? Inet4Address }.getOrNull()
+            if (manual != null && !manual.isLoopbackAddress) return manual
+        }
+        return wifiGateway()
+    }
+
+    internal fun instrumentAddress(): String =
+        settings.getString("zxmoto_ip", null)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: resolveInstrumentAddress()?.hostAddress
+            ?: "未找到"
+
+    internal fun saveInstrumentAddress(text: String) {
+        settings.edit().putString("zxmoto_ip", text.trim()).apply()
+        refreshInstrumentConnection()
+    }
+
+    private fun refreshInstrumentConnection() {
+        if (!state.value.model.directTcp) return
+        val address = resolveInstrumentAddress()
+        mutableState.update {
+            it.copy(
+                connected = address != null,
+                connection = address?.let { ip -> "张雪仪表 " + ip.hostAddress } ?: "未找到仪表地址",
+            )
+        }
+    }
 
     private fun vehicleTargetKey(): String? = vehicleBle.state.value.saved?.let {
         "vehicle_route_${it.address}_${state.value.model.name}"
@@ -215,6 +268,16 @@ class ProjectionService : Service() {
     }
 
     private fun prepareInstrument(canReconnect: Boolean) {
+        if (state.value.model.directTcp) {
+            if (resolveInstrumentAddress() == null) {
+                mutableState.update { it.copy(output = "请连接仪表 Wi-Fi 或填写仪表地址") }
+                record("CarLife 自动输出 · 未找到张雪仪表地址")
+                return
+            }
+            refreshInstrumentConnection()
+            startOutput(false)
+            return
+        }
         val vehicleTarget = if (needsVehicleNavigation) pairedVehicleTarget() else null
         if (route != null && (!needsVehicleNavigation || route?.target() == vehicleTarget)) {
             startOutput(false)
@@ -261,20 +324,29 @@ class ProjectionService : Service() {
     }
 
     internal fun startOutput(testPattern: Boolean) {
-        val target = route ?: return
-        if (needsVehicleNavigation && (!vehicleNavigationReady || target.target() != pairedVehicleTarget())) return
+        val model = state.value.model
+        val direct = if (model.directTcp) resolveInstrumentAddress() else null
+        if (model.directTcp && direct == null) {
+            record("未找到张雪仪表地址：请先连接仪表 Wi-Fi 或填写 IP")
+            return
+        }
+        if (!model.directTcp) {
+            val target = route ?: return
+            if (needsVehicleNavigation && (!vehicleNavigationReady || target.target() != pairedVehicleTarget())) return
+        }
         if ((!testPattern && source == null) || output != null) return
         keepRunning()
         lateinit var session: InstrumentOutput
         val settings = state.value
-        val model = settings.model
         val profile = if (model == InstrumentModel.NINEBOT_FIVE) {
             StreamProfile(model.profile.width(), model.profile.height(), settings.fps,
                 model.profile.bitrate(), 0, StreamProfile.Scale.FIT)
         } else model.profile
         var failed: String? = null
         session = InstrumentOutput(
-            this, target, profile, if (testPattern) null else preview, displayArea(model),
+            this, route, direct, if (model.directTcp) wifiNetwork() else null,
+            profile, if (testPattern) null else preview, displayArea(model),
+            settings.width, settings.height,
             onStatus = { status ->
                 main.post {
                     if (output === session) mutableState.update { it.copy(output = status) }
@@ -443,7 +515,7 @@ class ProjectionService : Service() {
         override fun onVideoFrame(data: ByteArray, timestampSec: Long) {
             if (closed) return
             try {
-                val bytes = Avc.annexB(data)
+                val bytes = Avc.annexBView(data)
                 lastPts = maxOf(lastPts + 1, SystemClock.elapsedRealtimeNanos() / 1000)
                 received++
                 val key = Avc.hasNal(bytes, 5)
