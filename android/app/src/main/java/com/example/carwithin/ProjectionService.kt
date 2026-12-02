@@ -733,12 +733,12 @@ class ProjectionService : Service() {
         val needed = s.connecting || s.carLifeRunning || s.outputRunning || joining
         if (needed) {
             if (!wakeLock.isHeld) {
-                wakeLock.acquire()
-                record("已获取唤醒锁：连接/投屏期间保持 CPU 运行")
+                runCatching { wakeLock.acquire() }
+                    .onSuccess { record("已获取唤醒锁：连接/投屏期间保持 CPU 运行") }
+                    .onFailure { record("获取唤醒锁失败：" + it.message) }
             }
         } else if (wakeLock.isHeld) {
-            wakeLock.release()
-            record("已释放唤醒锁")
+            runCatching { wakeLock.release() }
         }
     }
 
