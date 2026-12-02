@@ -83,6 +83,9 @@ class ProjectionService : Service() {
     private var lastRecord: String? = null
     private var autoWatch: Runnable? = null
     private var autoStopWork: Runnable? = null
+    private var sendWatchdog: Runnable? = null
+    private var restartCount = 0
+    private var restartWindowStart = 0L
     private var joining = false
     private val wakeLock by lazy {
         (getSystemService(PowerManager::class.java)).newWakeLock(
@@ -653,8 +656,52 @@ class ProjectionService : Service() {
                 record("投屏会话异常：" + it.javaClass.simpleName + " / " + it.message)
             }
         }
+        startSendWatchdog()
         updateWakeLock()
         refreshNotification()
+    }
+
+    /** 投屏 8 秒没有发出新帧时自动重建会话，避免车机停在最后一帧。 */
+    private fun startSendWatchdog() {
+        stopSendWatchdog()
+        val task = object : Runnable {
+            override fun run() {
+                val current = output
+                if (current == null || !state.value.outputRunning) {
+                    main.postDelayed(this, 5_000)
+                    return
+                }
+                val now = SystemClock.elapsedRealtime()
+                val last = current.lastSendAt()
+                if (last > 0 && now - last > 8_000) {
+                    val within = now - restartWindowStart < 300_000
+                    if (!within) {
+                        restartWindowStart = now
+                        restartCount = 0
+                    }
+                    restartCount++
+                    record("投屏 " + ((now - last) / 1000) + " 秒没有发出新帧，自动重建会话（第 " + restartCount + " 次）")
+                    if (restartCount <= 3) {
+                        stopOutput("正在重建投屏会话")
+                        main.postDelayed({
+                            if (source != null && output == null) startOutput(false)
+                        }, 800)
+                    } else {
+                        record("重建次数过多，已停止投屏；请检查车机是否停在投屏页")
+                        stopOutput("投屏多次重建失败")
+                    }
+                    return
+                }
+                main.postDelayed(this, 5_000)
+            }
+        }
+        sendWatchdog = task
+        main.postDelayed(task, 5_000)
+    }
+
+    private fun stopSendWatchdog() {
+        sendWatchdog?.let { main.removeCallbacks(it) }
+        sendWatchdog = null
     }
 
     internal fun pauseOutput() {
@@ -672,6 +719,7 @@ class ProjectionService : Service() {
 
     private fun stopOutput(message: String = "投屏已停止") {
         val session = output ?: return
+        stopSendWatchdog()
         output = null
         session.stop()
         source?.enableInstrument(false)
@@ -814,6 +862,7 @@ class ProjectionService : Service() {
         sender.shutdown()
         stopAutoWatch()
         cancelAutoStop()
+        stopSendWatchdog()
         main.removeCallbacksAndMessages(null)
         super.onDestroy()
     }

@@ -46,6 +46,7 @@ public final class MirrorSession {
     private volatile DatagramSocket video,control;
     private volatile TailingConnection tailing;
     private volatile ZxMotoConnection zxmoto;
+    private volatile long lastSendAt;
 
     public MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,StreamProfile profile,FrameSource source,Listener listener) {
         this(context,route,capture,repeatKey,profile,source,listener,null,null,0,0);
@@ -368,6 +369,7 @@ public final class MirrorSession {
             format.setInteger(MediaFormat.KEY_LEVEL, level == 30 ? MediaCodecInfo.CodecProfileLevel.AVCLevel3
                 : level == 31 ? MediaCodecInfo.CodecProfileLevel.AVCLevel31 : MediaCodecInfo.CodecProfileLevel.AVCLevel4);
             String name = new MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(format);
+            listener.log("ZXMOTO 编码器候选：" + name + "，目标 " + target.width() + "×" + target.height() + "@" + target.fps());
             try {
                 if (name == null) throw new IllegalStateException("没有 Surface H.264 编码器");
                 codec = MediaCodec.createByCodecName(name);
@@ -481,6 +483,8 @@ public final class MirrorSession {
                         packets.add(ZxMotoProtocol.video(data, milliseconds));
                     }
                     connection.send(packets.toArray(new byte[0][]));
+                    lastSendAt = SystemClock.elapsedRealtime();
+                    if (frames == 0) listener.log("ZXMOTO 已发送首帧");
                     pending = Math.max(0, pending - 1);
                     frames++; statFrames++;
                 }
@@ -511,6 +515,9 @@ public final class MirrorSession {
             listener.finished();
         }
     }
+
+    /** 最近一次成功发送视频包的时间（elapsedRealtime），供上层看门狗判断是否卡死。 */
+    public long lastSendAt() { return lastSendAt; }
 
     /** 0x06 上报手机横屏像素尺寸，按官方抓包取真实分辨率。 */
     private android.graphics.Point phoneSize() {

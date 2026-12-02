@@ -158,6 +158,7 @@ internal class InstrumentOutput(
 
     fun run() = session.run()
     fun stop() = session.stop()
+    fun lastSendAt(): Long = session.lastSendAt()
 
     companion object {
         const val WIDTH = 848
