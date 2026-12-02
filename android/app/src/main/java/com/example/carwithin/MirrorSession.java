@@ -519,7 +519,7 @@ public final class MirrorSession {
                             listener.log("ZXMOTO 首帧包 " + packet.length + "B " + ZxMotoProtocol.hex(packet, 28));
                         }
                     }
-                    if (dumped < 240) {
+                    if (dumped < 30) {
                         dumped++;
                         DiagnosticLog.INSTANCE.appendStream(data);
                     }

@@ -31,7 +31,8 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int rot
     public static StreamProfile zeeho62(){return new StreamProfile(1024,480,25,2500000,0,Scale.FIT,Codec.H264,80,Transport.ZEEHO_TCP);}
     /** 张雪 ZXMOTO：连接仪表热点后主动连 11113/11111，实际尺寸/帧率/码率以仪表 OK 回报为准。 */
     public static final int ZXMOTO_VIDEO_PORT=11111, ZXMOTO_CONTROL_PORT=11113;
-    public static StreamProfile zxmoto(){return new StreamProfile(800,400,30,2000000,0,Scale.FIT,Codec.H264,80,Transport.ZXMOTO_TCP);}
+    /** 张雪面板是 1024×480（2.13:1），CarLife 画布是 848×480（1.77:1），用 STRETCH 铺满避免两侧黑边。 */
+    public static StreamProfile zxmoto(){return new StreamProfile(800,400,30,2000000,0,Scale.STRETCH,Codec.H264,80,Transport.ZXMOTO_TCP);}
     public int zxmotoVideoPort(){return ZXMOTO_VIDEO_PORT;}
     public int zxmotoControlPort(){return ZXMOTO_CONTROL_PORT;}
     public String label(){return transport==Transport.ZXMOTO_TCP?"张雪 ZXMOTO H.264 / TCP":transport==Transport.ZEEHO_TCP?"极核 6.2 寸 H.264 / TCP":transport==Transport.TAILING_TCP?"台铃 4.3 寸 JPEG / TCP":codec==Codec.JPEG?"九号 4.3 寸 JPEG（测试）":transport==Transport.KCP?"九号 7 寸 H.264 / KCP（实验）":"九号 H.264";}
