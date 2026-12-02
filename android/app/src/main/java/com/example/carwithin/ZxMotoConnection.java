@@ -250,7 +250,8 @@ final class ZxMotoConnection implements AutoCloseable {
                     listener.log("ZXMOTO 消息 " + new String(body, 0, jsonLength, StandardCharsets.UTF_8));
                 }
             } catch (Exception error) {
-                if (!closed) fail(error instanceof IOException ? (IOException) error : new IOException(error));
+                // 控制通道只做信息同步，坏了不应连带关闭视频会话。
+                if (!closed) listener.log("ZXMOTO 控制通道读取结束：" + error.getMessage());
             }
         }, "CarWithin.zxmoto.control");
         thread.setDaemon(true);

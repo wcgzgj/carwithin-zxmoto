@@ -481,7 +481,11 @@ public final class MirrorSession {
                     } finally { codec.releaseOutputBuffer(output, false); }
                     if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) { csd = Avc.annexB(data); continue; }
                     boolean key = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
-                    if (partial.size() > 0 && partialPts != info.presentationTimeUs) throw new IllegalStateException("编码器分片 PTS 不一致");
+                    if (partial.size() > 0 && partialPts != info.presentationTimeUs) {
+                        listener.log("ZXMOTO 编码器分片 PTS 不一致，丢弃上一帧");
+                        partial.reset();
+                        partialKey = false;
+                    }
                     partialPts = info.presentationTimeUs; partialKey |= key;
                     partial.write(data, 0, data.length);
                     if ((info.flags & MediaCodec.BUFFER_FLAG_PARTIAL_FRAME) != 0) continue;
@@ -504,8 +508,8 @@ public final class MirrorSession {
                         continue;
                     }
                     ZxMotoFrames.buildInto(data, key, needParameterSets, milliseconds, packets, picture);
-                    if (key && needParameterSets) {
-                        if (packets.size() < 2) throw new IllegalStateException("关键帧缺少参数集");
+                    if (key && needParameterSets && !packets.isEmpty()) {
+                        if (packets.size() < 2) listener.log("ZXMOTO 关键帧只含参数集，无图像，已跳过图像");
                         parameterSetsSent = true;
                         sentCsd = csd.clone();
                         listener.log("ZXMOTO 已发送参数集（NAL " + ZxMotoProtocol.nalTypes(data) + "）");
