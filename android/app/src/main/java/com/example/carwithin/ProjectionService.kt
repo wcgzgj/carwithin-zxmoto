@@ -5,8 +5,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -78,6 +82,25 @@ class ProjectionService : Service() {
     private var lastRecord: String? = null
     private var autoWatch: Runnable? = null
     private var autoStopWork: Runnable? = null
+    private var joining = false
+    private val wakeLock by lazy {
+        (getSystemService(PowerManager::class.java)).newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK, "CarWithin:session",
+        )
+    }
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    source?.suspendPreview()
+                    record("锁屏：暂停预览解码，仪表输出继续")
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    source?.resumePreview(previewSurface)
+                }
+            }
+        }
+    }
     private val settings by lazy { getSharedPreferences("projection", MODE_PRIVATE) }
 
     override fun onCreate() {
@@ -103,6 +126,9 @@ class ProjectionService : Service() {
                     connection = next?.let { "已连接 " + it.target().name() } ?: it.connection,
                     output = if (next == null && autoOutput) "等待连接仪表" else it.output,
                 ) }
+                updateWakeLock()
+                refreshNotification()
+                if (next == null && source != null) notifyDisconnected()
                 if (next != null) {
                     cancelAutoStop()
                     val key = state.value.model.name
@@ -126,6 +152,8 @@ class ProjectionService : Service() {
             }
             override fun connectionStatus(message: String, connecting: Boolean) {
                 mutableState.update { it.copy(connection = message, connecting = connecting) }
+                updateWakeLock()
+                refreshNotification()
             }
         })
         if (state.value.model.directTcp) refreshInstrumentConnection()
@@ -135,6 +163,22 @@ class ProjectionService : Service() {
         }
         val notifications = getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, "投屏会话", NotificationManager.IMPORTANCE_LOW))
+        notifications.createNotificationChannel(
+            NotificationChannel(ALERT_CHANNEL, "连接提醒", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                setSound(null, null)
+                enableVibration(false)
+            },
+        )
+        val screenFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(screenReceiver, screenFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(screenReceiver, screenFilter)
+        }
+        updateWakeLock()
     }
 
     override fun onBind(intent: Intent): IBinder = LocalBinder()
@@ -144,7 +188,7 @@ class ProjectionService : Service() {
             stopOutput()
             stopCarLife()
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     internal fun scan() = p2p.scan()
@@ -204,8 +248,13 @@ class ProjectionService : Service() {
             return
         }
         settings.edit().putString("zxmoto_ssid", name).putString("zxmoto_pwd", password).apply()
+        joining = true
+        updateWakeLock()
+        main.postDelayed({ if (joining) { joining = false; updateWakeLock() } }, 60_000)
         wifiJoiner.join(name, password) { message ->
             record(message)
+            joining = false
+            updateWakeLock()
             refreshInstrumentConnection()
         }
     }
@@ -229,12 +278,7 @@ class ProjectionService : Service() {
             ).joinToString("，")
         )
         refreshInstrumentConnection()
-        if (qr.ssid != null && qr.password != null) {
-            wifiJoiner.join(qr.ssid, qr.password) { message ->
-                record(message)
-                refreshInstrumentConnection()
-            }
-        }
+        if (qr.ssid != null && qr.password != null) connectHotspot(qr.ssid, qr.password)
     }
 
     internal fun instrumentQrName(): String =
@@ -447,6 +491,8 @@ class ProjectionService : Service() {
         pendingVehicleTarget = null
         session.attach(previewSurface)
         mutableState.update { it.copy(carLifeRunning = true, source = "等待 Car+ 的本机 CarLife 连接") }
+        updateWakeLock()
+        refreshNotification()
         receiver.execute { session.link.connect(45_000) }
         if (needsVehicleNavigation) {
             if (vehicleBle.startNavigation()) mutableState.update { it.copy(output = "正在通过蓝牙唤醒九号仪表…") }
@@ -531,6 +577,8 @@ class ProjectionService : Service() {
         mutableState.update { it.copy(carLifeRunning = false, source = message) }
         record(message)
         scheduleAutoWatch()
+        updateWakeLock()
+        refreshNotification()
         releaseForegroundIfIdle()
     }
 
@@ -595,6 +643,8 @@ class ProjectionService : Service() {
             },
         ) }
         sender.execute { session.run() }
+        updateWakeLock()
+        refreshNotification()
     }
 
     internal fun pauseOutput() {
@@ -616,6 +666,8 @@ class ProjectionService : Service() {
         session.stop()
         source?.enableInstrument(false)
         mutableState.update { it.copy(outputRunning = false, testPattern = false, output = message) }
+        updateWakeLock()
+        refreshNotification()
         releaseForegroundIfIdle()
     }
 
@@ -650,32 +702,91 @@ class ProjectionService : Service() {
         mutableState.update { it.copy(logs = (listOf("$stamp $message") + it.logs).take(200)) }
     }
 
-    private fun keepRunning() {
-        if (foreground) return
-        startService(Intent(this, ProjectionService::class.java))
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val stop = PendingIntent.getService(this, 0, Intent(this, ProjectionService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
-        val notification = Notification.Builder(this, CHANNEL)
+    private fun openIntent(): PendingIntent =
+        PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+
+    private fun buildNotification(text: String): Notification {
+        val stop = PendingIntent.getService(
+            this, 0, Intent(this, ProjectionService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE,
+        )
+        return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_slideshow)
             .setContentTitle("CarWithin")
-            .setContentText(if (autoConnect && source == null) "自动连接已开启，等待仪表" else "车联会话运行中")
-            .setContentIntent(open)
+            .setContentText(text)
+            .setContentIntent(openIntent())
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "停止", stop).build())
             .build()
-        startForeground(1, notification)
+    }
+
+    private fun keepRunning() {
+        if (foreground) return
+        startService(Intent(this, ProjectionService::class.java))
+        startForeground(1, buildNotification("车联会话运行中"))
         foreground = true
+        refreshNotification()
+    }
+
+    /** 连接/投屏阶段持有唤醒锁，保证锁屏后握手与编码不被休眠打断。 */
+    private fun updateWakeLock() {
+        val s = state.value
+        val needed = s.connecting || s.carLifeRunning || s.outputRunning || joining
+        if (needed) {
+            if (!wakeLock.isHeld) {
+                wakeLock.acquire()
+                record("已获取唤醒锁：连接/投屏期间保持 CPU 运行")
+            }
+        } else if (wakeLock.isHeld) {
+            wakeLock.release()
+            record("已释放唤醒锁")
+        }
+    }
+
+    private fun refreshNotification() {
+        if (!foreground) return
+        val s = state.value
+        val text = when {
+            s.outputRunning -> "正在投屏 · " + s.model.title
+            s.carLifeRunning -> "CarLife 运行中，等待仪表"
+            s.connecting -> "正在连接仪表…"
+            autoConnect -> "自动连接已开启，等待仪表"
+            else -> "车联会话运行中"
+        }
+        getSystemService(NotificationManager::class.java)?.notify(1, buildNotification(text))
+    }
+
+    private fun notifyDisconnected() {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        val notification = Notification.Builder(this, ALERT_CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle("仪表连接已断开")
+            .setContentText("3 分钟内未恢复将自动停止 CarLife")
+            .setAutoCancel(true)
+            .setContentIntent(openIntent())
+            .build()
+        manager.notify(2, notification)
     }
 
     private fun releaseForegroundIfIdle() {
         if (source == null && output == null && !autoConnect && foreground) {
             foreground = false
+            if (wakeLock.isHeld) wakeLock.release()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (foreground) {
+            record("应用从最近任务移除，保持后台运行")
+            refreshNotification()
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        if (wakeLock.isHeld) wakeLock.release()
+        runCatching { unregisterReceiver(screenReceiver) }
         output?.stop()
         output = null
         val session = source
@@ -765,6 +876,20 @@ class ProjectionService : Service() {
             if (!closed) surfaceDecoder.attach(surface)
         }
 
+        /** 锁屏时停掉预览解码，只保留仪表输出，降低耗电。 */
+        @Synchronized
+        fun suspendPreview() {
+            if (!closed) surfaceDecoder.attach(null)
+        }
+
+        /** 亮屏后恢复预览；解码器会在下一个关键帧重建。 */
+        @Synchronized
+        fun resumePreview(surface: Surface?) {
+            if (closed || surface?.isValid != true) return
+            surfaceDecoder.attach(surface)
+            receiver.execute { requestFrame() }
+        }
+
         fun requestFrame() {
             if (!link.isClosed) link.requestKeyframe()
         }
@@ -837,6 +962,7 @@ class ProjectionService : Service() {
 
     companion object {
         private const val CHANNEL = "projection"
+        private const val ALERT_CHANNEL = "projection_alerts"
         private const val STOP = "com.example.carwithin.STOP_PROJECTION"
         private const val AUTO_WATCH_MS = 20_000L
         private const val AUTO_STOP_MS = 180_000L

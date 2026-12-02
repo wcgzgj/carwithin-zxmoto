@@ -142,6 +142,23 @@ class MainActivity : ComponentActivity() {
             wifiPermissionDenied = true
         }
     }
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        val manager = getSystemService(android.os.PowerManager::class.java) ?: return false
+        return manager.isIgnoringBatteryOptimizations(packageName)
+    }
+    private fun requestIgnoreBatteryOptimizations() {
+        val intent = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+            .setData(android.net.Uri.parse("package:$packageName"))
+        runCatching { startActivity(intent) }.onFailure {
+            open("package:$packageName", android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+        }
+    }
     private val scanner = registerForActivityResult(ScanContract()) { result ->
         val contents = result.contents
         if (contents.isNullOrBlank()) return@registerForActivityResult
@@ -395,6 +412,48 @@ class MainActivity : ComponentActivity() {
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
+                                    Group("后台与保活") {
+                                        val ignoring = isIgnoringBatteryOptimizations()
+                                        var showKeepAlive by remember { mutableStateOf(false) }
+                                        Setting(Icons.Outlined.Build, Indigo, "电池优化",
+                                            if (ignoring) "已允许后台运行" else "未允许") { showKeepAlive = true }
+                                        Rule()
+                                        val granted = Build.VERSION.SDK_INT < 33 ||
+                                            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                                        Setting(Icons.Outlined.Info, Indigo, "通知权限",
+                                            if (granted) "已允许" else "未允许") { ensureNotificationPermission() }
+                                        if (showKeepAlive) {
+                                            AlertDialog(
+                                                onDismissRequest = { showKeepAlive = false },
+                                                title = { Text("后台保活") },
+                                                text = {
+                                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        Text("连接和投屏期间应用持有前台服务与唤醒锁，锁屏后仍会继续。")
+                                                        Text("为减少被系统清理，建议依次设置：")
+                                                        Text("1. 点下方「允许后台运行」，允许忽略电池优化；")
+                                                        Text("2. 应用设置 → 耗电管理 → 允许后台运行/不限制；")
+                                                        Text("3. 系统设置中允许自启动（ColorOS 在「应用 → 自启动」）。")
+                                                    }
+                                                },
+                                                confirmButton = {
+                                                    TextButton(onClick = {
+                                                        requestIgnoreBatteryOptimizations()
+                                                        showKeepAlive = false
+                                                    }) { Text("允许后台运行") }
+                                                },
+                                                dismissButton = {
+                                                    Row {
+                                                        TextButton(onClick = {
+                                                            open("package:$packageName",
+                                                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                                            showKeepAlive = false
+                                                        }) { Text("应用设置") }
+                                                        TextButton(onClick = { showKeepAlive = false }) { Text("关闭") }
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
                                     Group("更新") {
                                         Setting(Icons.Outlined.Refresh, Blue, "自动检查更新", trailing = {
                                             Switch(automatic, onCheckedChange = {
@@ -590,6 +649,7 @@ class MainActivity : ComponentActivity() {
                     onClick = {
                         if (state.carLifeRunning) service.stopCarLife()
                         else {
+                            ensureNotificationPermission()
                             service.startCarLife(withInstrument = true, canReconnect = hasWifiPermission())
                             openCarPlus(this@MainActivity, service)
                         }
@@ -726,7 +786,12 @@ class MainActivity : ComponentActivity() {
             Setting(
                 Icons.Outlined.Refresh, Blue, "记住并自动连接",
                 detail = if (state.autoConnect) "已开启" else "关闭",
-                trailing = { Switch(checked = state.autoConnect, onCheckedChange = { service.setAutoConnect(it) }) },
+                trailing = {
+                    Switch(checked = state.autoConnect, onCheckedChange = {
+                        ensureNotificationPermission()
+                        service.setAutoConnect(it)
+                    })
+                },
             )
         }
         Text(
