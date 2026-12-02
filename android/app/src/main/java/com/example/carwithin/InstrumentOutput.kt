@@ -25,7 +25,7 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
         NINEBOT_SEVEN -> name?.matches(Regex("DIRECT-[A-Za-z0-9]{8}")) == true
         TAILING -> DeviceCatalog.tailingCandidate(name)
         ZEEHO -> DeviceCatalog.zeehoCandidate(name)
-        ZXMOTO -> false
+        ZXMOTO -> !name.isNullOrBlank()
         else -> DeviceCatalog.ninebotCandidate(name)
     }
 }
@@ -141,9 +141,12 @@ internal class InstrumentOutput(
         override fun finished(reason: String?) = onFinished(reason)
     }
 
-    private val session = if (direct != null) {
+    private val session = if (profile.transport() == StreamProfile.Transport.ZXMOTO_TCP) {
+        // 张雪：官方 App 走 Wi-Fi Direct（P2P），组主地址即仪表；手动地址作为备用。
+        val remote = direct ?: route?.remote()
+        requireNotNull(remote) { "张雪仪表地址未就绪" }
         MirrorSession(
-            context, direct, directNetwork, sourceWidth, sourceHeight,
+            context, remote, directNetwork ?: route?.network(), sourceWidth, sourceHeight,
             profile, preview?.source(profile, displayArea), listener,
         )
     } else {

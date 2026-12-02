@@ -137,7 +137,7 @@ class ProjectionService : Service() {
         runCatching { Target(device.deviceName.orEmpty(), device.deviceAddress.orEmpty()) }
             .onSuccess {
                 if (needsVehicleNavigation && vehicleNavigationReady) pendingVehicleTarget = it
-                p2p.connect(it, false)
+                p2p.connect(it, false, if (state.value.model.directTcp) 2 else 0)
             }
             .onFailure { record("设备缺少完整名称或地址") }
     }
@@ -185,6 +185,36 @@ class ProjectionService : Service() {
         }
     }
 
+    /** 导入车机二维码：保存热点/地址/设备名/key；能连热点时直接申请接入。 */
+    internal fun importInstrumentQr(qr: InstrumentQr) {
+        val editor = settings.edit()
+        qr.ssid?.let { editor.putString("zxmoto_ssid", it) }
+        qr.password?.let { editor.putString("zxmoto_pwd", it) }
+        qr.address?.let { editor.putString("zxmoto_ip", it) }
+        qr.name?.let { editor.putString("zxmoto_p2p_name", it) }
+        qr.key?.let { editor.putString("zxmoto_key", it) }
+        editor.apply()
+        record(
+            "已导入二维码：" + listOfNotNull(
+                qr.ssid?.let { "热点 $it" },
+                qr.address?.let { "地址 $it" },
+                qr.name?.let { "设备 $it" },
+                qr.password?.let { "密码已保存" },
+                qr.key?.let { "key 已保存" },
+            ).joinToString("，")
+        )
+        refreshInstrumentConnection()
+        if (qr.ssid != null && qr.password != null) {
+            wifiJoiner.join(qr.ssid, qr.password) { message ->
+                record(message)
+                refreshInstrumentConnection()
+            }
+        }
+    }
+
+    internal fun instrumentQrName(): String =
+        settings.getString("zxmoto_p2p_name", null)?.trim().orEmpty()
+
     internal fun leaveHotspot() {
         wifiJoiner.release()
         record("已释放仪表热点请求")
@@ -198,7 +228,18 @@ class ProjectionService : Service() {
             val manual = runCatching { InetAddress.getByName(text) as? Inet4Address }.getOrNull()
             if (manual != null && !manual.isLoopbackAddress) return manual
         }
-        return wifiGateway()
+        // 只有在应用内加入过仪表热点时才自动取网关，避免误用家里 Wi-Fi 的网关。
+        return wifiJoiner.network?.let(::gatewayOf)
+    }
+
+    internal fun useCurrentWifiGateway() {
+        val gateway = wifiGateway()?.hostAddress
+        if (gateway == null) {
+            record("当前 Wi-Fi 没有可用网关")
+            return
+        }
+        saveInstrumentAddress(gateway)
+        record("已把当前 Wi-Fi 网关 $gateway 存为备用仪表地址")
     }
 
     internal fun instrumentAddress(): String =
@@ -213,16 +254,27 @@ class ProjectionService : Service() {
 
     private fun refreshInstrumentConnection() {
         if (!state.value.model.directTcp) return
-        val address = resolveInstrumentAddress()
-        val text = address?.hostAddress
+        val peer = route?.target()?.name()
+        val fallback = resolveInstrumentAddress()?.hostAddress
+        val text = peer ?: fallback
         if (text != reportedAddress) {
             reportedAddress = text
-            record(if (text != null) "张雪仪表地址：$text" else "未找到张雪仪表地址：请连接仪表 Wi-Fi 或手动填写 IP")
+            record(
+                when {
+                    peer != null -> "张雪仪表已通过 Wi-Fi Direct 连接：$peer"
+                    fallback != null -> "张雪备用地址：$fallback"
+                    else -> "张雪仪表未连接：请在输出设置里扫描仪表，或填写备用地址"
+                }
+            )
         }
         mutableState.update {
             it.copy(
-                connected = address != null,
-                connection = address?.let { ip -> "张雪仪表 " + ip.hostAddress } ?: "未找到仪表地址",
+                connected = peer != null || fallback != null,
+                connection = when {
+                    peer != null -> "已连接 $peer"
+                    fallback != null -> "备用地址 $fallback"
+                    else -> "未连接：请扫描仪表"
+                },
             )
         }
     }
@@ -309,9 +361,9 @@ class ProjectionService : Service() {
 
     private fun prepareInstrument(canReconnect: Boolean) {
         if (state.value.model.directTcp) {
-            if (resolveInstrumentAddress() == null) {
-                mutableState.update { it.copy(output = "请连接仪表 Wi-Fi 或填写仪表地址") }
-                record("CarLife 自动输出 · 未找到张雪仪表地址")
+            if (route == null && resolveInstrumentAddress() == null) {
+                mutableState.update { it.copy(output = "请先在输出设置里扫描并连接张雪仪表") }
+                record("CarLife 自动输出 · 张雪仪表未连接")
                 return
             }
             refreshInstrumentConnection()
@@ -366,8 +418,8 @@ class ProjectionService : Service() {
     internal fun startOutput(testPattern: Boolean) {
         val model = state.value.model
         val direct = if (model.directTcp) resolveInstrumentAddress() else null
-        if (model.directTcp && direct == null) {
-            record("未找到张雪仪表地址：请先连接仪表 Wi-Fi 或填写 IP")
+        if (model.directTcp && direct == null && route == null) {
+            record("张雪仪表未连接：请先扫描并连接仪表，或填写备用地址")
             return
         }
         if (!model.directTcp) {
@@ -473,7 +525,8 @@ class ProjectionService : Service() {
     internal fun record(message: String) {
         if (message.isBlank()) return
         android.util.Log.i("CarWithin", message)
-        mutableState.update { it.copy(logs = (listOf(message) + it.logs).take(30)) }
+        val stamp = java.time.LocalTime.now().withNano(0).toString()
+        mutableState.update { it.copy(logs = (listOf("$stamp $message") + it.logs).take(200)) }
     }
 
     private fun keepRunning() {

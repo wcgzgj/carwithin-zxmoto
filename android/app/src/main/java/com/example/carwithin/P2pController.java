@@ -28,6 +28,7 @@ public final class P2pController {
     private WifiP2pManager.Channel channel;
     private Target target;
     private Route route;
+    private int groupOwnerIntent;
     private int generation, verification;
     private boolean closed, connecting, awaitingGroup;
     private final BroadcastReceiver receiver=new BroadcastReceiver() {
@@ -88,8 +89,10 @@ public final class P2pController {
         });
     }
 
-    public void connect(Target wanted, boolean automatic) {
+    public void connect(Target wanted, boolean automatic) { connect(wanted, automatic, 0); }
+    public void connect(Target wanted, boolean automatic, int intent) {
         if(!ready() || connecting)return;
+        groupOwnerIntent = Math.max(0, Math.min(15, intent));
         if(route!=null && route.target().equals(wanted))return;
         int gen=++generation;
         target=wanted;
@@ -141,7 +144,7 @@ public final class P2pController {
         WifiP2pConfig config=new WifiP2pConfig();
         config.deviceAddress=address;
         config.wps.setup=WpsInfo.PBC;
-        config.groupOwnerIntent=0;
+        config.groupOwnerIntent=groupOwnerIntent;
         updateStatus("正在连接 "+target.name()+"，请留意系统提示");
         manager.connect(channel,config,action("连接请求",()->{
             awaitingGroup=true;

@@ -82,6 +82,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.Image
@@ -90,12 +91,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import kotlin.math.min
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -136,6 +141,16 @@ class MainActivity : ComponentActivity() {
             projection?.record("请授予附近 Wi-Fi 设备或精确位置权限，然后重新扫描")
             wifiPermissionDenied = true
         }
+    }
+    private val scanner = registerForActivityResult(ScanContract()) { result ->
+        val contents = result.contents
+        if (contents.isNullOrBlank()) return@registerForActivityResult
+        val qr = InstrumentQrParser.parse(contents)
+        if (qr == null) {
+            android.widget.Toast.makeText(this, "无法识别这个二维码", android.widget.Toast.LENGTH_SHORT).show()
+            return@registerForActivityResult
+        }
+        projection?.importInstrumentQr(qr)
     }
     private var pendingVehicleScan = false
     private var pendingVehiclePair: NinebotVehicle? = null
@@ -262,10 +277,13 @@ class MainActivity : ComponentActivity() {
         }
         BackHandler(page != Page.HOME) { back() }
         if (page == Page.FULLSCREEN && service != null) {
-            Box(Modifier.fillMaxSize().background(UiColor(0xFF030819))) {
+            // 按可用空间等比缩放，横屏时不再把画面裁掉。
+            BoxWithConstraints(Modifier.fillMaxSize().background(UiColor(0xFF030819))) {
+                val ratio = if (state.height > 0) state.width.toFloat() / state.height else 16f / 9f
+                val fittedWidth = min(maxWidth.value, maxHeight.value * ratio)
+                val fittedHeight = fittedWidth / ratio
                 AndroidView(
-                    modifier = Modifier.align(Alignment.Center).fillMaxWidth()
-                        .aspectRatio(state.width.toFloat() / state.height),
+                    modifier = Modifier.align(Alignment.Center).size(fittedWidth.dp, fittedHeight.dp),
                     factory = { PreviewView(it, service) },
                 )
                 TextButton(onClick = { back() }, modifier = Modifier.align(Alignment.TopStart).statusBarsPadding()) {
@@ -451,6 +469,10 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     Group("连接日志") {
+                                        Setting(Icons.Outlined.Share, Indigo, "分享日志",
+                                            enabled = state.logs.isNotEmpty()) {
+                                            shareLog(state, service)
+                                        }
                                         if (state.logs.isEmpty()) Text("暂无日志", Modifier.padding(16.dp))
                                         else state.logs.forEach { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
                                             style = MaterialTheme.typography.bodySmall) }
@@ -581,9 +603,20 @@ class MainActivity : ComponentActivity() {
                     Text(if (state.carLifeRunning) "停止 CarLife" else "启动本机 CarLife", textAlign = TextAlign.Center)
                 }
                 if (state.carLifeRunning && showLiveSurface) {
-                    Box(Modifier.fillMaxWidth().aspectRatio(state.width.toFloat() / state.height)
-                        .clip(RoundedCornerShape(14.dp)).background(UiColor(0xFF080F24))) {
-                        AndroidView(modifier = Modifier.fillMaxSize(), factory = { PreviewView(it, service) })
+                    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+                    Box(
+                        Modifier.fillMaxWidth().height(screenHeight * 0.40f)
+                            .clip(RoundedCornerShape(14.dp)).background(UiColor(0xFF080F24)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        // 高度受限时等比缩放并留黑边，避免 CarLife 画面被屏幕裁掉。
+                        BoxWithConstraints(Modifier.fillMaxSize()) {
+                            val ratio = if (state.height > 0) state.width.toFloat() / state.height else 16f / 9f
+                            val fittedWidth = min(maxWidth.value, maxHeight.value * ratio)
+                            Box(Modifier.align(Alignment.Center).size(fittedWidth.dp, (fittedWidth / ratio).dp)) {
+                                AndroidView(modifier = Modifier.fillMaxSize(), factory = { PreviewView(it, service) })
+                            }
+                        }
                     }
                 }
             }
@@ -652,10 +685,21 @@ class MainActivity : ComponentActivity() {
                     editingHotspot = true
                 }
                 Rule()
-                Setting(Icons.Outlined.Search, Blue, "使用当前 Wi-Fi 网关", enabled = !state.outputRunning) {
-                    service.saveInstrumentAddress("")
+                Setting(Icons.Outlined.Share, Indigo, "扫码导入车机信息", enabled = !state.outputRunning) {
+                    scanner.launch(
+                        ScanOptions()
+                            .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                            .setPrompt("扫描车机屏幕上的二维码")
+                            .setBeepEnabled(false)
+                            .setOrientationLocked(false)
+                    )
                 }
-            } else if (!state.connected && !state.connecting) {
+                Rule()
+                Setting(Icons.Outlined.Search, Blue, "使用当前 Wi-Fi 网关", enabled = !state.outputRunning) {
+                    service.useCurrentWifiGateway()
+                }
+            }
+            if (!state.connected && !state.connecting) {
                 Rule()
                 Setting(Icons.Outlined.Search, Blue, "扫描仪表", onClick = ::scan)
                 if (wifiPermissionDenied) {
@@ -674,7 +718,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
             }
-            if (!state.model.directTcp && (state.connected || state.connecting)) {
+            if (state.connected || state.connecting) {
                 Rule()
                 Setting(Icons.Outlined.Close, Red, "断开仪表", onClick = service::disconnect)
             }
@@ -694,7 +738,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         Text(
-            if (state.model.directTcp) "先让手机加入仪表 Wi-Fi，并让仪表进入手机互联页面；地址留空时使用当前 Wi-Fi 网关。"
+            if (state.model.directTcp) "让仪表进入手机互联页面，点「扫描仪表」选择车机的 Wi-Fi Direct 设备；手动地址与热点仅作备用。"
             else "让仪表进入投屏模式，再扫描并选择对应设备。",
             Modifier.padding(horizontal = 8.dp),
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
@@ -844,6 +888,29 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun shareLog(state: ProjectionState, service: ProjectionService?) {
+        val text = buildString {
+            appendLine("CarWithin " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")")
+            appendLine("设备：" + Build.MODEL + " / Android " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")")
+            appendLine("当前输出：" + state.model.title)
+            appendLine("连接状态：" + state.connection)
+            appendLine("来源：" + state.source)
+            appendLine("仪表地址：" + service?.instrumentAddress().orEmpty())
+            appendLine("仪表热点：" + service?.hotspotSsid().orEmpty())
+            appendLine("---- 日志 ----")
+            state.logs.forEach { appendLine(it) }
+        }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "CarWithin 日志")
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        runCatching { startActivity(Intent.createChooser(send, "分享日志")) }
+            .onFailure {
+                android.widget.Toast.makeText(this, "没有可分享的应用", android.widget.Toast.LENGTH_SHORT).show()
+            }
     }
 
     private fun open(url: String, action: String = Intent.ACTION_VIEW) {
