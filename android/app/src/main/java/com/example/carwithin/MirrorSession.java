@@ -408,7 +408,7 @@ public final class MirrorSession {
             byte[] sentCsd = new byte[0];
             long began = SystemClock.elapsedRealtime(), nextFrame = began, nextWindow = began + 2_000, nextStats = began + 1_000;
             long firstPts = -1, lastSubmittedAt = -1, lastFreshAt = began, lastRepeatLog = began;
-            long lastSyncRequest = 0;
+            long lastSyncRequest = 0, catchUpSince = 0;
             boolean catchUp = false;
             int frames = 0, statFrames = 0, pending = 0, dumped = 0;
             while (!stopped) {
@@ -424,7 +424,12 @@ public final class MirrorSession {
                 long lag = connection.lagFromCar(now - began);
                 if (lag > 2_000 && !catchUp) {
                     catchUp = true;
+                    catchUpSince = now;
                     listener.log("ZXMOTO 进入追帧模式：仪表时间差 " + lag + "ms，只发送关键帧");
+                }
+                if (catchUp && now - catchUpSince > 5_000) {
+                    catchUp = false;
+                    listener.log("ZXMOTO 追帧超时未拿到关键帧，恢复发送");
                 }
                 if (catchUp && now - lastSyncRequest > 1_000) {
                     Bundle sync = new Bundle();
@@ -496,25 +501,12 @@ public final class MirrorSession {
                         pending = Math.max(0, pending - 1);
                         continue;
                     }
-                    packets.clear();
-                    if (key) {
-                        sets.clear();
-                        picture.reset();
-                        ZxMotoProtocol.split(data, sets, picture);
-                        if (needParameterSets) {
-                            if (sets.isEmpty()) {
-                                throw new IllegalStateException("关键帧缺少参数集");
-                            }
-                            for (byte[] set : sets) {
-                                packets.add(ZxMotoProtocol.video(set, milliseconds));
-                            }
-                            parameterSetsSent = true;
-                            sentCsd = csd.clone();
-                            listener.log("ZXMOTO 已发送参数集（NAL " + ZxMotoProtocol.nalTypes(data) + "）");
-                        }
-                        if (picture.size() > 0) packets.add(ZxMotoProtocol.video(picture.toByteArray(), milliseconds));
-                    } else {
-                        packets.add(ZxMotoProtocol.video(data, milliseconds));
+                    ZxMotoFrames.buildInto(data, key, needParameterSets, milliseconds, packets, picture);
+                    if (key && needParameterSets) {
+                        if (packets.size() < 2) throw new IllegalStateException("关键帧缺少参数集");
+                        parameterSetsSent = true;
+                        sentCsd = csd.clone();
+                        listener.log("ZXMOTO 已发送参数集（NAL " + ZxMotoProtocol.nalTypes(data) + "）");
                     }
                     if (frames == 0) {
                         for (byte[] packet : packets) {
