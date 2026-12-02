@@ -70,6 +70,9 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Warning
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
@@ -384,14 +387,14 @@ class MainActivity : ComponentActivity() {
                                                     "3. 回首页启动本机 CarLife。连接后还可以用动态测试图检查仪表。")
                                         }
                                         Rule()
-                                        Setting(Icons.Outlined.Settings, Blue, "Wi-Fi 与网络") {
+                                        Setting(ImageVector.vectorResource(R.drawable.ic_wifi), Blue, "Wi-Fi 与网络") {
                                             open("", android.provider.Settings.ACTION_WIFI_SETTINGS)
                                         }
                                         Rule()
                                         if (service != null) ModelSelector(service, state)
-                                        else Setting(Icons.Outlined.Share, Indigo, "当前输出", state.model.title, enabled = false)
+                                        else Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Indigo, "当前输出", state.model.title, enabled = false)
                                         Rule()
-                                        Setting(Icons.Outlined.Build, Gray, "输出设置") { showOutput(Page.SETTINGS) }
+                                        Setting(Icons.Outlined.Settings, Indigo, "输出设置") { showOutput(Page.SETTINGS) }
                                     }
                                     Group("CarLife") {
                                         var expanded by remember { mutableStateOf(false) }
@@ -413,45 +416,30 @@ class MainActivity : ComponentActivity() {
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     Group("后台与保活") {
+                                        val powerSave = getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode == true
                                         val ignoring = isIgnoringBatteryOptimizations()
-                                        var showKeepAlive by remember { mutableStateOf(false) }
-                                        Setting(Icons.Outlined.Build, Indigo, "电池优化",
-                                            if (ignoring) "已允许后台运行" else "未允许") { showKeepAlive = true }
-                                        Rule()
                                         val granted = Build.VERSION.SDK_INT < 33 ||
                                             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-                                        Setting(Icons.Outlined.Info, Indigo, "通知权限",
+                                        val issues = listOf(!ignoring, !granted, powerSave).count { it }
+                                        var showKeepAlive by remember { mutableStateOf(false) }
+                                        var showLockGuide by remember { mutableStateOf(false) }
+                                        Setting(ImageVector.vectorResource(R.drawable.ic_battery), Green, "保活检测",
+                                            if (issues == 0) "全部就绪" else "$issues 项待设置") { showKeepAlive = true }
+                                        Rule()
+                                        Setting(ImageVector.vectorResource(R.drawable.ic_bell), Orange, "通知权限",
                                             if (granted) "已允许" else "未允许") { ensureNotificationPermission() }
+                                        Rule()
+                                        Setting(Icons.Outlined.Warning, Red, "省电模式",
+                                            if (powerSave) "已开启，可能影响投屏" else "未开启") {
+                                            open("", android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS)
+                                        }
+                                        Rule()
+                                        Setting(Icons.Outlined.Lock, Indigo, "最近任务锁定", "查看设置步骤") { showLockGuide = true }
                                         if (showKeepAlive) {
-                                            AlertDialog(
-                                                onDismissRequest = { showKeepAlive = false },
-                                                title = { Text("后台保活") },
-                                                text = {
-                                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                        Text("连接和投屏期间应用持有前台服务与唤醒锁，锁屏后仍会继续。")
-                                                        Text("为减少被系统清理，建议依次设置：")
-                                                        Text("1. 点下方「允许后台运行」，允许忽略电池优化；")
-                                                        Text("2. 应用设置 → 耗电管理 → 允许后台运行/不限制；")
-                                                        Text("3. 系统设置中允许自启动（ColorOS 在「应用 → 自启动」）。")
-                                                    }
-                                                },
-                                                confirmButton = {
-                                                    TextButton(onClick = {
-                                                        requestIgnoreBatteryOptimizations()
-                                                        showKeepAlive = false
-                                                    }) { Text("允许后台运行") }
-                                                },
-                                                dismissButton = {
-                                                    Row {
-                                                        TextButton(onClick = {
-                                                            open("package:$packageName",
-                                                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                                                            showKeepAlive = false
-                                                        }) { Text("应用设置") }
-                                                        TextButton(onClick = { showKeepAlive = false }) { Text("关闭") }
-                                                    }
-                                                },
-                                            )
+                                            KeepAliveGuideDialog(ignoring, granted, powerSave, dismiss = { showKeepAlive = false })
+                                        }
+                                        if (showLockGuide) {
+                                            LockGuideDialog(dismiss = { showLockGuide = false })
                                         }
                                     }
                                     Group("更新") {
@@ -723,7 +711,7 @@ class MainActivity : ComponentActivity() {
     private fun ModelSelector(service: ProjectionService, state: ProjectionState) {
         var expanded by remember { mutableStateOf(false) }
         Box {
-            Setting(Icons.Outlined.Share, Indigo, "当前输出", state.model.title,
+            Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Indigo, "当前输出", state.model.title,
                 enabled = !state.connected && !state.connecting, selector = true) { expanded = true }
             DropdownMenu(expanded, { expanded = false }) {
                 InstrumentModel.entries.forEach { model ->
@@ -738,6 +726,13 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Output(service: ProjectionService, state: ProjectionState) {
+        // 进入输出设置且尚未连接时，自动扫描一次附近的仪表。
+        LaunchedEffect(Unit) {
+            val current = service.state.value
+            if (!current.connected && !current.connecting && !current.outputRunning && hasWifiPermission()) {
+                service.scan()
+            }
+        }
         var editingArea by remember(state.model) { mutableStateOf(false) }
         var editingAddress by remember(state.model) { mutableStateOf(false) }
         var editingHotspot by remember(state.model) { mutableStateOf(false) }
@@ -749,10 +744,10 @@ class MainActivity : ComponentActivity() {
             Setting(Icons.Outlined.CheckCircle, Blue, state.connection)
             if (state.model.directTcp) {
                 Rule()
-                Setting(Icons.Outlined.Share, Indigo, "仪表地址", service.instrumentAddress(),
+                Setting(Icons.Outlined.LocationOn, Indigo, "仪表地址", service.instrumentAddress(),
                     enabled = !state.outputRunning) { editingAddress = true }
                 Rule()
-                Setting(Icons.Outlined.Search, Blue, "仪表热点", service.hotspotSsid().ifEmpty { "未设置" },
+                Setting(ImageVector.vectorResource(R.drawable.ic_wifi), Blue, "仪表热点", service.hotspotSsid().ifEmpty { "未设置" },
                     enabled = !state.outputRunning) {
                     if (!hasWifiPermission()) requestWifiPermission()
                     editingHotspot = true
@@ -768,7 +763,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 Rule()
-                Setting(Icons.Outlined.Search, Blue, "使用当前 Wi-Fi 网关", enabled = !state.outputRunning) {
+                Setting(Icons.Outlined.Refresh, Blue, "使用当前 Wi-Fi 网关", enabled = !state.outputRunning) {
                     service.useCurrentWifiGateway()
                 }
             }
@@ -978,6 +973,64 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    @Composable
+    private fun KeepAliveGuideDialog(
+        ignoring: Boolean,
+        notified: Boolean,
+        powerSave: Boolean,
+        dismiss: () -> Unit,
+    ) {
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text("后台保活") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("连接和投屏期间应用会持有前台服务与唤醒锁，锁屏后仍继续。")
+                    Text(if (ignoring) "· 电池优化：已允许后台运行" else "· 电池优化：未允许")
+                    Text(if (notified) "· 通知权限：已允许" else "· 通知权限：未允许")
+                    Text(if (powerSave) "· 省电模式：已开启，可能限制网络与唤醒" else "· 省电模式：未开启")
+                    Text("建议依次完成：")
+                    Text("1. 允许后台运行（忽略电池优化）；")
+                    Text("2. 应用设置 → 耗电管理 → 允许后台运行/不限制；")
+                    Text("3. 系统设置 → 应用 → 自启动 → 允许 CarWithin；")
+                    Text("4. 最近任务里锁定 CarWithin 卡片。")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    requestIgnoreBatteryOptimizations()
+                    dismiss()
+                }) { Text("允许后台运行") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        open("package:$packageName", android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                        dismiss()
+                    }) { Text("应用设置") }
+                    TextButton(onClick = dismiss) { Text("关闭") }
+                }
+            },
+        )
+    }
+
+    @Composable
+    private fun LockGuideDialog(dismiss: () -> Unit) {
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text("最近任务锁定") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("打开最近任务（底部上滑或方块键），找到 CarWithin 卡片：")
+                    Text("· ColorOS：卡片下拉或长按，选择「锁定」；")
+                    Text("· 其他系统：卡片右上角的锁图标。")
+                    Text("锁定后系统「一键清理」不会清掉本应用，投屏更稳定。")
+                }
+            },
+            confirmButton = { TextButton(onClick = dismiss) { Text("知道了") } },
+        )
     }
 
     private fun shareLog(state: ProjectionState, service: ProjectionService?) {
