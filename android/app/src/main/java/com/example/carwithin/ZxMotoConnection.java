@@ -171,22 +171,62 @@ final class ZxMotoConnection implements AutoCloseable {
     }
 
     private Socket connect(int port) throws IOException {
-        Socket socket = new Socket();
-        try {
-            if (network != null) network.bindSocket(socket);
-            listener.log("ZXMOTO 连接 " + remote.getHostAddress() + ":" + port
-                + "，网络=" + (network == null ? "默认" : network.toString()));
-            socket.connect(new InetSocketAddress(remote, port), 3_000);
-            socket.setSoTimeout(0);
-            socket.setTcpNoDelay(true);
-            socket.setKeepAlive(true);
-            socket.setSendBufferSize(512 * 1024);
-            listener.log("ZXMOTO 已连接 " + remote.getHostAddress() + ":" + port);
-            return socket;
-        } catch (IOException error) {
-            try { socket.close(); } catch (IOException ignored) {}
-            throw new IOException("连接仪表 " + remote.getHostAddress() + ":" + port + " 失败：" + error.getMessage(), error);
+        // 先尝试把本地地址钉在车机同网段的接口（p2p0/热点），再绑定 Network。
+        // 这样即使系统里有 VPN 策略路由，SYN 也会从 p2p0 发出。
+        IOException last = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            Socket socket = new Socket();
+            try {
+                Inet4Address local = attempt == 0 ? localAddressFor(remote) : null;
+                if (local != null) {
+                    socket.bind(new InetSocketAddress(local, 0));
+                    listener.log("ZXMOTO 本地地址 " + local.getHostAddress() + ":" + port);
+                }
+                if (network != null && attempt < 2) network.bindSocket(socket);
+                listener.log("ZXMOTO 连接 " + remote.getHostAddress() + ":" + port
+                    + "，尝试 " + (attempt + 1) + "/3，网络="
+                    + (network == null || attempt == 2 ? "默认" : network.toString()));
+                socket.connect(new InetSocketAddress(remote, port), 3_000);
+                socket.setSoTimeout(0);
+                socket.setTcpNoDelay(true);
+                socket.setKeepAlive(true);
+                socket.setSendBufferSize(512 * 1024);
+                listener.log("ZXMOTO 已连接 " + remote.getHostAddress() + ":" + port);
+                return socket;
+            } catch (IOException error) {
+                last = error;
+                try { socket.close(); } catch (IOException ignored) {}
+            }
         }
+        throw new IOException("连接仪表 " + remote.getHostAddress() + ":" + port + " 失败："
+            + (last == null ? "未知错误" : last.getMessage()), last);
+    }
+
+    /** 找与车机同一网段的本地 IPv4（p2p0 优先），用于钉住出口接口。 */
+    private Inet4Address localAddressFor(Inet4Address target) {
+        byte[] t = target.getAddress();
+        Inet4Address fallback = null;
+        try {
+            for (java.net.NetworkInterface nif : java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
+                if (!nif.isUp()) continue;
+                for (java.net.InterfaceAddress ifa : nif.getInterfaceAddresses()) {
+                    java.net.InetAddress address = ifa.getAddress();
+                    if (!(address instanceof Inet4Address)) continue;
+                    int prefix = ifa.getNetworkPrefixLength();
+                    if (prefix <= 0 || prefix > 32) continue;
+                    int mask = prefix == 32 ? -1 : ~((1 << (32 - prefix)) - 1);
+                    byte[] a = address.getAddress();
+                    int av = ((a[0] & 0xFF) << 24) | ((a[1] & 0xFF) << 16) | ((a[2] & 0xFF) << 8) | (a[3] & 0xFF);
+                    int tv = ((t[0] & 0xFF) << 24) | ((t[1] & 0xFF) << 16) | ((t[2] & 0xFF) << 8) | (t[3] & 0xFF);
+                    if ((av & mask) != (tv & mask)) continue;
+                    Inet4Address candidate = (Inet4Address) address;
+                    if (nif.getName() != null && nif.getName().startsWith("p2p")) return candidate;
+                    if (fallback == null) fallback = candidate;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return fallback;
     }
 
     /** SO_TIMEOUT 只影响读；读写线程共用 socket，写路径不得改动它。 */
