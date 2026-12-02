@@ -47,21 +47,22 @@ public final class MirrorSession {
     private volatile TailingConnection tailing;
     private volatile ZxMotoConnection zxmoto;
     private volatile long lastSendAt;
+    private int sourceFps;
 
     public MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,StreamProfile profile,FrameSource source,Listener listener) {
-        this(context,route,capture,repeatKey,profile,source,listener,null,null,0,0);
+        this(context,route,capture,repeatKey,profile,source,listener,null,null,0,0,0);
     }
     /** 直连仪表（张雪 ZXMOTO）：没有 Wi-Fi Direct 路由，自行给出发送地址与 CarLife 画布。 */
     public MirrorSession(android.content.Context context,Inet4Address remote,Network network,
-                         int sourceWidth,int sourceHeight,StreamProfile profile,FrameSource source,Listener listener) {
-        this(context,null,null,false,profile,source,listener,remote,network,sourceWidth,sourceHeight);
+                         int sourceWidth,int sourceHeight,int sourceFps,StreamProfile profile,FrameSource source,Listener listener) {
+        this(context,null,null,false,profile,source,listener,remote,network,sourceWidth,sourceHeight,sourceFps);
     }
     private MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,
                           StreamProfile profile,FrameSource source,Listener listener,
-                          Inet4Address remote,Network network,int sourceWidth,int sourceHeight) {
+                          Inet4Address remote,Network network,int sourceWidth,int sourceHeight,int sourceFps) {
         this.context=context.getApplicationContext();this.route=route;this.capture=capture;this.repeatKey=repeatKey;this.profile=profile;this.listener=listener;
         this.directRemote=remote;this.directNetwork=network;
-        this.sourceWidth=sourceWidth;this.sourceHeight=sourceHeight;
+        this.sourceWidth=sourceWidth;this.sourceHeight=sourceHeight;this.sourceFps=sourceFps;
         this.source=source!=null?source:(canvas,paint,frame)->{
             float scaleX=canvas.getWidth()/848f,scaleY=canvas.getHeight()/480f;
             canvas.save();canvas.scale(scaleX,scaleY);TestPattern.draw(canvas,paint,frame,profile.fps());canvas.restore();return true;
@@ -347,8 +348,12 @@ public final class MirrorSession {
             // 与 500RR 参考实现一致：视频时间戳以“会话开始”为基准，而不是首帧 PTS。
             long sessionStart = SystemClock.elapsedRealtime();
             int width = negotiated.width(), height = negotiated.height();
-            // 与 500RR 参考实现一致：按车机协商帧率编码。
+            // 编码帧率不超过 CarLife 源帧率，避免把同一帧重复编码浪费 CPU/码率。
             int fps = Math.max(5, negotiated.fps());
+            if (sourceFps > 0 && sourceFps < fps) {
+                listener.log("仪表要求 " + fps + "fps，CarLife 源 " + sourceFps + "fps，按 " + sourceFps + "fps 编码");
+                fps = sourceFps;
+            }
             int bitrate = Math.min(8_000_000, Math.max(250_000, negotiated.bitrateKbps() * 1_000));
             StreamProfile target = new StreamProfile(width, height, fps, bitrate, 0, profile.scale(),
                 StreamProfile.Codec.H264, 80, StreamProfile.Transport.ZXMOTO_TCP);
@@ -405,7 +410,7 @@ public final class MirrorSession {
             byte[] csd = new byte[0];
             boolean parameterSetsSent = false;
             byte[] sentCsd = new byte[0];
-            long began = SystemClock.elapsedRealtime(), nextFrame = began, nextWindow = began + 2_000, nextStats = began + 1_000;
+            long began = SystemClock.elapsedRealtime(), nextFrame = began, nextWindow = began + 2_000, nextStats = began + 1_000, nextLog = began + 10_000;
             long firstPts = -1, lastSubmittedAt = -1, lastFreshAt = began, lastRepeatLog = began;
             long lastSyncRequest = 0, catchUpSince = 0;
             boolean catchUp = false;
@@ -541,7 +546,10 @@ public final class MirrorSession {
                 if (now >= nextStats) {
                     listener.stats("张雪仪表发送中 · " + statFrames + " 帧/秒 · " + target.width() + "×" + target.height()
                         + " " + target.fps() + "fps " + target.bitrate() / 1_000 + "kbps");
-                    listener.log("ZXMOTO 累计 " + frames + " 帧");
+                    if (now >= nextLog) {
+                        listener.log("ZXMOTO 累计 " + frames + " 帧 · " + statFrames + "fps");
+                        nextLog = now + 10_000;
+                    }
                     statFrames = 0; nextStats = now + 1_000;
                 }
                 // 有编码任务时 1 ms 轮询；空闲时最多 8 ms 一次，减少唤醒与耗电。

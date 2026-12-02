@@ -616,7 +616,7 @@ class ProjectionService : Service() {
         session = InstrumentOutput(
             this, route, direct, directNetwork,
             profile, if (testPattern) null else preview, displayArea(model),
-            settings.width, settings.height,
+            settings.width, settings.height, settings.fps,
             onStatus = { status ->
                 main.post {
                     if (output === session) mutableState.update { it.copy(output = status) }

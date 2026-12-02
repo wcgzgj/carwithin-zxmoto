@@ -124,6 +124,7 @@ internal class InstrumentOutput(
     displayArea: OutputDisplayArea,
     sourceWidth: Int,
     sourceHeight: Int,
+    sourceFps: Int,
     onStatus: (String) -> Unit,
     onLog: (String) -> Unit,
     onFinished: (String?) -> Unit,
@@ -146,7 +147,7 @@ internal class InstrumentOutput(
         val remote = direct ?: route?.remote()
         requireNotNull(remote) { "张雪仪表地址未就绪" }
         MirrorSession(
-            context, remote, directNetwork ?: route?.network(), sourceWidth, sourceHeight,
+            context, remote, directNetwork ?: route?.network(), sourceWidth, sourceHeight, sourceFps,
             profile, preview?.source(profile, displayArea), listener,
         )
     } else {
@@ -161,7 +162,7 @@ internal class InstrumentOutput(
     fun lastSendAt(): Long = session.lastSendAt()
 
     companion object {
-        const val WIDTH = 848
+        const val WIDTH = 1024
         const val HEIGHT = 480
         const val FPS = 20
     }
