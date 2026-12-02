@@ -399,7 +399,7 @@ public final class MirrorSession {
             long partialPts = -1; boolean partialKey = false;
             byte[] csd = new byte[0];
             long began = SystemClock.elapsedRealtime(), nextFrame = began, nextWindow = began + 2_000, nextStats = began + 1_000;
-            long firstPts = -1;
+            long firstPts = -1, lastSubmittedAt = -1, lastFreshAt = began, lastRepeatLog = began;
             int frames = 0, statFrames = 0, pending = 0;
             while (!stopped) {
                 long now = SystemClock.elapsedRealtime();
@@ -408,7 +408,10 @@ public final class MirrorSession {
                     connection.sendWindow(phone.x, phone.y);
                     nextWindow = now + 2_000;
                 }
-                if (now >= nextFrame && source.hasFreshFrame()) {
+                // 与其它仪表一致：没有新画面时按 2 帧间隔重发上一帧，保持码流连续，
+                // 避免车机侧因长时间收不到数据停在最后一帧（iOS 也是每帧周期持续发送）。
+                boolean fresh = source.hasFreshFrame();
+                if (FramePacing.shouldSubmit(now, nextFrame, lastSubmittedAt, fresh, target.fps())) {
                     int input = source.draw(canvas, paint, frames) ? (gpu != null ? 0 : codec.dequeueInputBuffer(0)) : -1;
                     if (input >= 0) {
                         long pts = (now - began) * 1_000;
@@ -421,6 +424,13 @@ public final class MirrorSession {
                             codec.queueInputBuffer(input, 0, target.width() * target.height() * 3 / 2, pts, 0);
                         }
                         source.submitted();
+                        lastSubmittedAt = now;
+                        if (fresh) {
+                            lastFreshAt = now;
+                        } else if (now - lastFreshAt > 5_000 && now - lastRepeatLog > 10_000) {
+                            lastRepeatLog = now;
+                            listener.log("CarLife 已 " + ((now - lastFreshAt) / 1000) + " 秒没有新画面，正在重发上一帧");
+                        }
                         pending++;
                         nextFrame = FramePacing.nextDeadline(now, nextFrame, target.fps());
                     }
