@@ -79,6 +79,7 @@ class ProjectionService : Service() {
     private var pendingVehicleTarget: Target? = null
     private var autoConnect = false
     private var autoSession = false
+    private var autoPaused = false
     private var lastRecord: String? = null
     private var autoWatch: Runnable? = null
     private var autoStopWork: Runnable? = null
@@ -140,7 +141,7 @@ class ProjectionService : Service() {
                     pendingVehicleTarget = null
                     if (autoOutput) startOutput(false)
                     // 记忆自动连接：识别到记住的仪表后自动开启 CarLife。
-                    if (autoConnect && source == null) {
+                    if (autoConnect && !autoPaused && source == null) {
                         autoSession = true
                         record("自动连接：已找到记住的仪表 " + next.target().name() + "，正在启动 CarLife")
                         startCarLife(withInstrument = true, canReconnect = true)
@@ -181,7 +182,11 @@ class ProjectionService : Service() {
         updateWakeLock()
     }
 
-    override fun onBind(intent: Intent): IBinder = LocalBinder()
+    override fun onBind(intent: Intent): IBinder {
+        autoPaused = false
+        scheduleAutoWatch()
+        return LocalBinder()
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) {
@@ -422,7 +427,7 @@ class ProjectionService : Service() {
     private fun scheduleAutoWatch() {
         if (!autoConnect || autoWatch != null) return
         val task = Runnable {
-            if (!autoConnect) return@Runnable
+            if (!autoConnect || autoPaused) return@Runnable
             if (route == null && !state.value.connecting) {
                 val target = savedTargetFor(state.value.model)
                 if (target == null) {
@@ -777,10 +782,14 @@ class ProjectionService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (foreground) {
-            record("应用从最近任务移除，保持后台运行")
-            refreshNotification()
+        // 从最近任务划掉视为"退出"：先通知车机退出投屏，再按需保留自动连接能力。
+        autoPaused = true
+        if (output != null || source != null) {
+            record("应用从最近任务移除，停止投屏并通知车机")
+            pauseOutput()
+            stopCarLife()
         }
+        refreshNotification()
         super.onTaskRemoved(rootIntent)
     }
 

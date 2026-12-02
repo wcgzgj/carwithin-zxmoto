@@ -127,11 +127,21 @@ final class ZxMotoConnection implements AutoCloseable {
             video = videoSocket; control = controlSocket;
             videoSocket = null; controlSocket = null;
         }
-        if (video != null) {
-            try { write(video, ZxMotoProtocol.stop()); } catch (IOException ignored) {}
-        }
-        if (video != null) try { video.close(); } catch (IOException ignored) {}
-        if (control != null) try { control.close(); } catch (IOException ignored) {}
+        // 停止包必须在后台线程发送：stop() 可能由主线程调用，主线程做 socket 写会崩。
+        Thread stopper = new Thread(() -> {
+            if (video != null) {
+                try {
+                    write(video, ZxMotoProtocol.stop());
+                    listener.log("ZXMOTO 已发送停止包");
+                } catch (Exception error) {
+                    listener.log("ZXMOTO 停止包发送失败：" + error.getMessage());
+                }
+                try { video.close(); } catch (Exception ignored) {}
+            }
+            if (control != null) try { control.close(); } catch (Exception ignored) {}
+        }, "CarWithin.zxmoto.stop");
+        stopper.setDaemon(true);
+        stopper.start();
     }
 
     private Socket connect(int port) throws IOException {

@@ -662,6 +662,19 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.width(8.dp))
                     Text(if (state.carLifeRunning) "停止 CarLife" else "启动本机 CarLife", textAlign = TextAlign.Center)
                 }
+                if (state.model.directTcp) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "CarLife 若提示“无法通过车辆播放音频”，请先连接车机蓝牙。",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(onClick = { open("", android.provider.Settings.ACTION_BLUETOOTH_SETTINGS) }) {
+                            Text("蓝牙设置")
+                        }
+                    }
+                }
                 if (state.carLifeRunning && showLiveSurface) {
                     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
                     Box(
