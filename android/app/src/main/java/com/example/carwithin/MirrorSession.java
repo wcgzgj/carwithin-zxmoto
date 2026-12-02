@@ -344,13 +344,11 @@ public final class MirrorSession {
             }
             if (negotiated == null) throw lastError != null ? lastError : new IOException("ZXMOTO 连接失败");
             if (stopped) return;
+            // 与 500RR 参考实现一致：视频时间戳以“会话开始”为基准，而不是首帧 PTS。
+            long sessionStart = SystemClock.elapsedRealtime();
             int width = negotiated.width(), height = negotiated.height();
-            // 车机可能要求 30fps，但 CarLife 源只有 20fps；按 20 编码可显著降低 CPU 与网络背压。
-            int negotiatedFps = Math.max(5, negotiated.fps());
-            int fps = Math.min(20, negotiatedFps);
-            if (negotiatedFps > fps) {
-                listener.log("仪表要求 " + negotiatedFps + "fps，为降低负载按 " + fps + "fps 编码");
-            }
+            // 与 500RR 参考实现一致：按车机协商帧率编码。
+            int fps = Math.max(5, negotiated.fps());
             int bitrate = Math.min(8_000_000, Math.max(250_000, negotiated.bitrateKbps() * 1_000));
             StreamProfile target = new StreamProfile(width, height, fps, bitrate, 0, profile.scale(),
                 StreamProfile.Codec.H264, 80, StreamProfile.Transport.ZXMOTO_TCP);
@@ -365,8 +363,9 @@ public final class MirrorSession {
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             format.setInteger(MediaFormat.KEY_BIT_RATE, target.bitrate());
             format.setInteger(MediaFormat.KEY_FRAME_RATE, target.fps());
-            // 与官方 Erya SDK 对齐：CBR、2 秒 GOP，不强制 profile/level。
-            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+            // 与 500RR 参考实现对齐：Baseline、1 秒 GOP、CBR。
+            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+            format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
             format.setInteger(MediaFormat.KEY_BITRATE_MODE,
                 MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
             format.setInteger(MediaFormat.KEY_PRIORITY, 0);
@@ -495,8 +494,7 @@ public final class MirrorSession {
                         if (Avc.parameterSet(data, 7) == null || Avc.parameterSet(data, 8) == null)
                             throw new IllegalStateException("关键帧缺少 SPS/PPS");
                     }
-                    if (firstPts < 0) firstPts = info.presentationTimeUs;
-                    long milliseconds = Math.max(0, (info.presentationTimeUs - firstPts) / 1_000);
+                    long milliseconds = Math.max(0, now - sessionStart);
                     if (catchUp && !key) {
                         pending = Math.max(0, pending - 1);
                         continue;
