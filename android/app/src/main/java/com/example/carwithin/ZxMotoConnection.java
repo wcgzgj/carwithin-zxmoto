@@ -8,6 +8,7 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 张雪 ZXMOTO（Erya AVC 分支）TCP 会话。手机是客户端：
@@ -23,7 +24,8 @@ final class ZxMotoConnection implements AutoCloseable {
     private final Network network;
     private final int sourceWidth, sourceHeight, videoPort, controlPort;
     private final MirrorSession.Listener listener;
-    private final Object writeLock = new Object();
+    private final ReentrantLock writeLock = new ReentrantLock();
+    private final Object closeLock = new Object();
 
     private volatile Socket videoSocket, controlSocket;
     private volatile boolean closed;
@@ -102,13 +104,17 @@ final class ZxMotoConnection implements AutoCloseable {
 
     /** 关键帧时参数集各自成包，画面单独一包；一次 write 保证访问单元连续。 */
     void send(byte[]... packets) throws IOException {
-        Socket socket = videoSocket;
-        if (socket == null) throw new IOException("ZXMOTO 视频通道未连接");
         checkHealth();
-        synchronized (writeLock) {
+        writeLock.lock();
+        try {
+            if (closed) throw new IOException("ZXMOTO 会话已停止");
+            Socket socket = videoSocket;
+            if (socket == null) throw new IOException("ZXMOTO 视频通道未连接");
             OutputStream out = socket.getOutputStream();
             for (byte[] packet : packets) out.write(packet);
             out.flush();
+        } finally {
+            writeLock.unlock();
         }
     }
 
@@ -119,22 +125,30 @@ final class ZxMotoConnection implements AutoCloseable {
             throw new IOException("ZXMOTO 仪表心跳超时");
     }
 
+    /** 调用方可能是主线程：这里不等待可能被阻塞的写锁，只做标记并异步收尾。 */
     public void close() {
         Socket video, control;
-        synchronized (writeLock) {
+        synchronized (closeLock) {
             if (closed) return;
             closed = true;
             video = videoSocket; control = controlSocket;
             videoSocket = null; controlSocket = null;
         }
-        // 停止包必须在后台线程发送：stop() 可能由主线程调用，主线程做 socket 写会崩。
         Thread stopper = new Thread(() -> {
             if (video != null) {
+                boolean locked = false;
                 try {
-                    write(video, ZxMotoProtocol.stop());
-                    listener.log("ZXMOTO 已发送停止包");
+                    locked = writeLock.tryLock(150, TimeUnit.MILLISECONDS);
+                    if (locked && !video.isClosed()) {
+                        OutputStream out = video.getOutputStream();
+                        out.write(ZxMotoProtocol.stop());
+                        out.flush();
+                        listener.log("ZXMOTO 已发送停止包");
+                    }
                 } catch (Exception error) {
                     listener.log("ZXMOTO 停止包发送失败：" + error.getMessage());
+                } finally {
+                    if (locked) writeLock.unlock();
                 }
                 try { video.close(); } catch (Exception ignored) {}
             }

@@ -345,7 +345,12 @@ public final class MirrorSession {
             if (negotiated == null) throw lastError != null ? lastError : new IOException("ZXMOTO 连接失败");
             if (stopped) return;
             int width = negotiated.width(), height = negotiated.height();
-            int fps = Math.min(30, Math.max(5, negotiated.fps()));
+            // 车机可能要求 30fps，但 CarLife 源只有 20fps；按 20 编码可显著降低 CPU 与网络背压。
+            int negotiatedFps = Math.max(5, negotiated.fps());
+            int fps = Math.min(20, negotiatedFps);
+            if (negotiatedFps > fps) {
+                listener.log("仪表要求 " + negotiatedFps + "fps，为降低负载按 " + fps + "fps 编码");
+            }
             int bitrate = Math.min(8_000_000, Math.max(250_000, negotiated.bitrateKbps() * 1_000));
             StreamProfile target = new StreamProfile(width, height, fps, bitrate, 0, profile.scale(),
                 StreamProfile.Codec.H264, 80, StreamProfile.Transport.ZXMOTO_TCP);
