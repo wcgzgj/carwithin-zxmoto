@@ -492,7 +492,8 @@ public final class MirrorSession {
         } catch (Exception error) {
             if (!stopped) listener.log("ZXMOTO 会话失败：" + error.getClass().getSimpleName() + " / " + error.getMessage());
         } finally {
-            connection.close(); zxmoto = null;
+            if (connection != null) connection.close();
+            zxmoto = null;
             if (codec != null) { try { codec.stop(); } catch (Exception ignored) {} codec.release(); }
             if (gpu != null) gpu.close();
             if (bitmap != null) bitmap.recycle();

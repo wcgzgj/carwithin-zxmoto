@@ -203,6 +203,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        DiagnosticLog.init(this)
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                DiagnosticLog.appendNow("CRASH ${thread.name}: ${error.javaClass.name}: ${error.message}")
+                error.stackTrace.take(24).forEach { DiagnosticLog.appendNow("  at $it") }
+            }
+            previousHandler?.uncaughtException(thread, error)
+        }
         bound = bindService(Intent(this, ProjectionService::class.java), connection, Context.BIND_AUTO_CREATE)
         setContent { CarWithinTheme { Interface() } }
     }
@@ -653,7 +662,7 @@ class MainActivity : ComponentActivity() {
                 if (state.model.directTcp) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            "CarLife 若提示“无法通过车辆播放音频”，请先连接车机蓝牙。",
+                            "CarLife 若停在启动页：手机预览里如有“无法播放音频”弹窗，点全屏预览中的「知道了」；或连接车机蓝牙。",
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1042,8 +1051,13 @@ class MainActivity : ComponentActivity() {
             appendLine("来源：" + state.source)
             appendLine("仪表地址：" + service?.instrumentAddress().orEmpty())
             appendLine("仪表热点：" + service?.hotspotSsid().orEmpty())
-            appendLine("---- 日志 ----")
+            appendLine("---- 内存日志 ----")
             state.logs.forEach { appendLine(it) }
+            val persisted = DiagnosticLog.tail(800)
+            if (persisted.isNotBlank()) {
+                appendLine("---- 持久化日志（最近 800 行）----")
+                appendLine(persisted)
+            }
         }
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"

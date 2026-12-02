@@ -107,6 +107,7 @@ class ProjectionService : Service() {
     override fun onCreate() {
         super.onCreate()
 
+        DiagnosticLog.init(this)
         val savedModel = InstrumentModel.entries.find { it.name == settings.getString("model", null) }
         autoConnect = settings.getBoolean("auto_connect", false)
         mutableState.update {
@@ -647,7 +648,11 @@ class ProjectionService : Service() {
                 else -> "等待 CarLife 画面"
             },
         ) }
-        sender.execute { session.run() }
+        sender.execute {
+            runCatching { session.run() }.onFailure {
+                record("投屏会话异常：" + it.javaClass.simpleName + " / " + it.message)
+            }
+        }
         updateWakeLock()
         refreshNotification()
     }
@@ -701,6 +706,7 @@ class ProjectionService : Service() {
     internal fun record(message: String) {
         if (message.isBlank()) return
         android.util.Log.i("CarWithin", message)
+        DiagnosticLog.append(message)
         if (message == lastRecord) return
         lastRecord = message
         val stamp = java.time.LocalTime.now().withNano(0).toString()
@@ -827,7 +833,26 @@ class ProjectionService : Service() {
         private var height = InstrumentOutput.HEIGHT
         private var lastPts = 0L
         private var lastReport = 0L
+        private var lastVideoAt = 0L
+        private var lastStallLog = 0L
+        private var instrumentErrors = 0
+        private var lastInstrumentKeyRequest = 0L
         private var closed = false
+        private val stallCheck = object : Runnable {
+            override fun run() {
+                if (closed) return
+                val now = SystemClock.elapsedRealtime()
+                if (lastVideoAt > 0 && now - lastVideoAt > 10_000 && now - lastStallLog > 30_000) {
+                    lastStallLog = now
+                    record("CarLife 已 10 秒没有新画面：请检查手机端 Car+ 是否停在弹窗（例如“无法通过车辆播放音频”），可在全屏预览里点掉")
+                }
+                main.postDelayed(this, 5_000)
+            }
+        }
+
+        init {
+            main.postDelayed(stallCheck, 5_000)
+        }
         @Volatile var hasPicture = false
             private set
 
@@ -853,6 +878,7 @@ class ProjectionService : Service() {
             if (closed) return
             try {
                 val bytes = Avc.annexBView(data)
+                lastVideoAt = SystemClock.elapsedRealtime()
                 lastPts = maxOf(lastPts + 1, SystemClock.elapsedRealtimeNanos() / 1000)
                 received++
                 val key = Avc.hasNal(bytes, 5)
@@ -873,8 +899,18 @@ class ProjectionService : Service() {
         override fun onClosed(reason: String) = dispatch { finishSource(this, reason) }
         override fun onDecoderReady(width: Int, height: Int) = Unit
         override fun onDecoderError(message: String) = dispatch {
-            stopOutput("仪表转码失败 · " + message)
-            record(message)
+            instrumentErrors++
+            record("仪表解码异常（第 $instrumentErrors 次），尝试恢复：" + message)
+            instrumentDecoder?.release()
+            instrumentDecoder = H264Decoder(this)
+            instrumentWaitingForKey = true
+            lastInstrumentKeyRequest = 0L
+            if (instrumentErrors > 5) {
+                instrumentErrors = 0
+                stopOutput("仪表转码连续失败 · " + message)
+            } else {
+                receiver.execute { requestFrame() }
+            }
         }
 
         override fun onBitmap(bitmap: Bitmap) = preview.update(bitmap)
@@ -908,6 +944,8 @@ class ProjectionService : Service() {
             instrumentDecoder?.release()
             instrumentDecoder = if (enabled) H264Decoder(this) else null
             instrumentWaitingForKey = enabled
+            instrumentErrors = 0
+            lastInstrumentKeyRequest = 0L
             preview.clear()
             if (enabled) receiver.execute { requestFrame() }
         }
@@ -916,11 +954,17 @@ class ProjectionService : Service() {
             val decoder = instrumentDecoder ?: return
             var frame = bytes
             if (instrumentWaitingForKey) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastInstrumentKeyRequest > 3_000) {
+                    lastInstrumentKeyRequest = now
+                    receiver.execute { requestFrame() }
+                }
                 if (!key) return
                 val serial = sps ?: return
                 val picture = pps ?: return
                 frame = Avc.join(Avc.join(serial, picture), bytes)
                 instrumentWaitingForKey = false
+                instrumentErrors = 0
             }
             decoder.feed(frame, 0, frame.size, lastPts, width, height)
         }
@@ -961,6 +1005,7 @@ class ProjectionService : Service() {
         @Synchronized
         fun close() {
             closed = true
+            main.removeCallbacks(stallCheck)
             link.stop()
             surfaceDecoder.closeCodec()
             instrumentDecoder?.release()
