@@ -15,7 +15,9 @@ internal object DiagnosticLog {
         Thread(runnable, "CarWithin.log").apply { isDaemon = true }
     }
     private val formatter = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss.SSS")
+    private const val STREAM_LIMIT = 8L * 1024 * 1024
     @Volatile private var file: File? = null
+    @Volatile private var stream: File? = null
 
     fun init(context: Context) {
         if (file != null) return
@@ -29,6 +31,17 @@ internal object DiagnosticLog {
                 runCatching { target.renameTo(old) }
             }
             file = target
+            stream = File(dir, "zxmoto.h264")
+        }
+    }
+
+    /** 把实际发送的 H.264 码流落盘（上限 8MB），便于离线用 ffmpeg 校验。 */
+    fun appendStream(bytes: ByteArray) {
+        val target = stream ?: return
+        runCatching {
+            synchronized(this) {
+                if (target.length() < STREAM_LIMIT) target.appendBytes(bytes)
+            }
         }
     }
 

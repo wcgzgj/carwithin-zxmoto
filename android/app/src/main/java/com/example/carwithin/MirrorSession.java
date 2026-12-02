@@ -410,7 +410,7 @@ public final class MirrorSession {
             long firstPts = -1, lastSubmittedAt = -1, lastFreshAt = began, lastRepeatLog = began;
             long lastSyncRequest = 0;
             boolean catchUp = false;
-            int frames = 0, statFrames = 0, pending = 0;
+            int frames = 0, statFrames = 0, pending = 0, dumped = 0;
             while (!stopped) {
                 long now = SystemClock.elapsedRealtime();
                 connection.checkHealth();
@@ -501,10 +501,17 @@ public final class MirrorSession {
                         sets.clear();
                         picture.reset();
                         ZxMotoProtocol.split(data, sets, picture);
-                        if (sets.isEmpty()) {
-                            throw new IllegalStateException("关键帧缺少参数集");
+                        if (needParameterSets) {
+                            if (sets.isEmpty()) {
+                                throw new IllegalStateException("关键帧缺少参数集");
+                            }
+                            for (byte[] set : sets) {
+                                packets.add(ZxMotoProtocol.video(set, milliseconds));
+                            }
+                            parameterSetsSent = true;
+                            sentCsd = csd.clone();
+                            listener.log("ZXMOTO 已发送参数集（NAL " + ZxMotoProtocol.nalTypes(data) + "）");
                         }
-                        for (byte[] set : sets) packets.add(ZxMotoProtocol.video(set, milliseconds));
                         if (picture.size() > 0) packets.add(ZxMotoProtocol.video(picture.toByteArray(), milliseconds));
                     } else {
                         packets.add(ZxMotoProtocol.video(data, milliseconds));
@@ -514,7 +521,16 @@ public final class MirrorSession {
                             listener.log("ZXMOTO 首帧包 " + packet.length + "B " + ZxMotoProtocol.hex(packet, 28));
                         }
                     }
+                    if (dumped < 240) {
+                        dumped++;
+                        DiagnosticLog.INSTANCE.appendStream(data);
+                    }
+                    long sendStarted = SystemClock.elapsedRealtime();
                     connection.send(packets.toArray(new byte[0][]));
+                    long sendCost = SystemClock.elapsedRealtime() - sendStarted;
+                    if (sendCost > 500) {
+                        listener.log("ZXMOTO 视频发送阻塞 " + sendCost + "ms（车机未读取）");
+                    }
                     lastSendAt = SystemClock.elapsedRealtime();
                     if (catchUp && key) {
                         catchUp = false;
