@@ -419,6 +419,30 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         }
+                                        if (state.model == InstrumentModel.ZXMOTO) {
+                                            var canvasExpanded by remember { mutableStateOf(false) }
+                                            Box {
+                                                Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Green, "820 画布",
+                                                    "${state.zxmotoCanvas}×${if (state.zxmotoCanvas == 800) 400 else 480}",
+                                                    enabled = idle, selector = true) { canvasExpanded = true }
+                                                DropdownMenu(canvasExpanded, { canvasExpanded = false }) {
+                                                    listOf(1024, 848, 800).forEach { width ->
+                                                        DropdownMenuItem(
+                                                            text = {
+                                                                Text(when (width) {
+                                                                    1024 -> "1024×480（清晰）"
+                                                                    848 -> "848×480（均衡）"
+                                                                    else -> "800×400（最流畅）"
+                                                                })
+                                                            },
+                                                            onClick = {
+                                                                service?.selectCanvas(width)
+                                                                canvasExpanded = false
+                                                            })
+                                                    }
+                                                }
+                                            }
+                                        }
                                         Text("用于本机 CarLife 与九号 5 寸。其他仪表使用各自的投屏预设。",
                                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                             style = MaterialTheme.typography.bodySmall,

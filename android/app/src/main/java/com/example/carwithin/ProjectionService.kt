@@ -46,6 +46,7 @@ internal data class ProjectionState(
     val outputRunning: Boolean = false,
     val testPattern: Boolean = false,
     val fps: Int = 20,
+    val zxmotoCanvas: Int = 1024,
     val model: InstrumentModel = InstrumentModel.NINEBOT_FIVE,
     val autoConnect: Boolean = false,
     val logs: List<String> = emptyList(),
@@ -115,6 +116,7 @@ class ProjectionService : Service() {
         autoConnect = settings.getBoolean("auto_connect", false)
         mutableState.update {
             it.copy(fps = settings.getInt("fps", 20).takeIf { fps -> fps in listOf(20, 25, 30) } ?: 20,
+                zxmotoCanvas = settings.getInt("zxmoto_canvas", 1024).takeIf { c -> c == 800 || c == 848 || c == 1024 } ?: 1024,
                 model = savedModel ?: it.model,
                 autoConnect = autoConnect)
         }
@@ -386,6 +388,12 @@ class ProjectionService : Service() {
         settings.edit().putInt("fps", fps).apply()
     }
 
+    internal fun selectCanvas(width: Int) {
+        if (source != null || output != null || width !in listOf(800, 848, 1024)) return
+        mutableState.update { it.copy(zxmotoCanvas = width) }
+        settings.edit().putInt("zxmoto_canvas", width).apply()
+    }
+
     internal fun displayArea(model: InstrumentModel) =
         OutputDisplayArea.decode(settings.getString("output_area_${model.name}", null))
             .bounded(model.profile.width(), model.profile.height())
@@ -492,8 +500,16 @@ class ProjectionService : Service() {
         if (state.value.testPattern) stopOutput()
         keepRunning()
         val canvasModel = state.value.model
-        val canvasWidth = if (canvasModel.directTcp) canvasModel.profile.width() else InstrumentOutput.WIDTH
-        val canvasHeight = if (canvasModel.directTcp) canvasModel.profile.height() else InstrumentOutput.HEIGHT
+        val canvasWidth = when (canvasModel) {
+            InstrumentModel.ZXMOTO -> state.value.zxmotoCanvas
+            InstrumentModel.ZXMOTO_500 -> 800
+            else -> InstrumentOutput.WIDTH
+        }
+        val canvasHeight = when {
+            canvasModel == InstrumentModel.ZXMOTO_500 -> 400
+            canvasModel == InstrumentModel.ZXMOTO && state.value.zxmotoCanvas == 800 -> 400
+            else -> 480
+        }
         val session = CarLifeSession(state.value.fps, canvasWidth, canvasHeight)
         source = session
         autoOutput = withInstrument
@@ -619,8 +635,13 @@ class ProjectionService : Service() {
         session = InstrumentOutput(
             this, route, direct, directNetwork,
             profile, if (testPattern) null else preview, displayArea(model),
-            if (model.directTcp) model.profile.width() else settings.width,
-            if (model.directTcp) model.profile.height() else settings.height,
+            when {
+                model == InstrumentModel.ZXMOTO -> state.value.zxmotoCanvas
+                model == InstrumentModel.ZXMOTO_500 -> 800
+                else -> settings.width
+            },
+            if (model == InstrumentModel.ZXMOTO_500 || (model == InstrumentModel.ZXMOTO && state.value.zxmotoCanvas == 800)) 400
+            else if (model.directTcp) 480 else settings.height,
             settings.fps,
             onStatus = { status ->
                 main.post {
