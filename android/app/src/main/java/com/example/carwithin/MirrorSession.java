@@ -405,6 +405,8 @@ public final class MirrorSession {
             ByteArrayOutputStream picture = new ByteArrayOutputStream();
             long partialPts = -1; boolean partialKey = false;
             byte[] csd = new byte[0];
+            boolean parameterSetsSent = false;
+            byte[] sentCsd = new byte[0];
             long began = SystemClock.elapsedRealtime(), nextFrame = began, nextWindow = began + 2_000, nextStats = began + 1_000;
             long firstPts = -1, lastSubmittedAt = -1, lastFreshAt = began, lastRepeatLog = began;
             int frames = 0, statFrames = 0, pending = 0;
@@ -467,8 +469,10 @@ public final class MirrorSession {
                     if ((info.flags & MediaCodec.BUFFER_FLAG_PARTIAL_FRAME) != 0) continue;
                     data = Avc.annexB(partial.toByteArray()); partial.reset();
                     key = partialKey || Avc.hasNal(data, 5); partialKey = false;
+                    boolean needParameterSets = false;
                     if (key) {
-                        data = Avc.join(csd, data);
+                        needParameterSets = !parameterSetsSent || !java.util.Arrays.equals(sentCsd, csd);
+                        if (needParameterSets) data = Avc.join(csd, data);
                         if (Avc.parameterSet(data, 7) == null || Avc.parameterSet(data, 8) == null)
                             throw new IllegalStateException("关键帧缺少 SPS/PPS");
                     }
@@ -486,6 +490,11 @@ public final class MirrorSession {
                         if (picture.size() > 0) packets.add(ZxMotoProtocol.video(picture.toByteArray(), milliseconds));
                     } else {
                         packets.add(ZxMotoProtocol.video(data, milliseconds));
+                    }
+                    if (frames == 0) {
+                        for (byte[] packet : packets) {
+                            listener.log("ZXMOTO 首帧包 " + packet.length + "B " + ZxMotoProtocol.hex(packet, 28));
+                        }
                     }
                     connection.send(packets.toArray(new byte[0][]));
                     lastSendAt = SystemClock.elapsedRealtime();

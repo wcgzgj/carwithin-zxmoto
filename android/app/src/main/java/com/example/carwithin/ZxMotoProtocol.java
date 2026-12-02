@@ -182,6 +182,25 @@ public final class ZxMotoProtocol {
         return 0;
     }
 
+    /** 列出 Annex B 数据里的 NAL 类型，便于日志核对码流结构。 */
+    public static String nalTypes(byte[] annexB) {
+        List<byte[]> units = new ArrayList<>();
+        ByteArrayOutputStream picture = new ByteArrayOutputStream();
+        try {
+            split(annexB, units, picture);
+        } catch (Exception ignored) {
+        }
+        StringBuilder text = new StringBuilder();
+        for (byte[] unit : units) {
+            int at = startCodeLength(unit, 0);
+            if (at > 0 && at < unit.length) {
+                if (text.length() > 0) text.append(',');
+                text.append(unit[at] & 0x1F);
+            }
+        }
+        return text.length() == 0 ? "无" : text.toString();
+    }
+
     public static String hex(byte[] b, int max) {
         StringBuilder s = new StringBuilder();
         for (int i = 0; i < Math.min(max, b.length); i++) s.append(String.format("%02x", b[i] & 0xFF));
