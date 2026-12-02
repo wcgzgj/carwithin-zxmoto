@@ -722,7 +722,19 @@ class MainActivity : ComponentActivity() {
                 Rule()
                 Setting(Icons.Outlined.Close, Red, "断开仪表", onClick = service::disconnect)
             }
+            Rule()
+            Setting(
+                Icons.Outlined.Refresh, Blue, "记住并自动连接",
+                detail = if (state.autoConnect) "已开启" else "关闭",
+                trailing = { Switch(checked = state.autoConnect, onCheckedChange = { service.setAutoConnect(it) }) },
+            )
         }
+        Text(
+            "开启后每 20 秒扫描一次 Wi-Fi Direct（耗电会增加）：识别到记住的仪表会自动连接并启动 CarLife；离开仪表 3 分钟后自动停止 CarLife。",
+            Modifier.padding(horizontal = 8.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
         if (state.model.supportsVehicleBle) VehiclePairing(service, state)
         Group("投屏") {
             Text(state.output, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)

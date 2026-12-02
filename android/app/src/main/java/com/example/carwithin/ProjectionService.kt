@@ -5,7 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentName
 import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Network
@@ -40,6 +43,7 @@ internal data class ProjectionState(
     val testPattern: Boolean = false,
     val fps: Int = 20,
     val model: InstrumentModel = InstrumentModel.NINEBOT_FIVE,
+    val autoConnect: Boolean = false,
     val logs: List<String> = emptyList(),
 )
 
@@ -69,15 +73,22 @@ class ProjectionService : Service() {
     private var canReconnectVehicleWifi = false
     private var reportedAddress: String? = null
     private var pendingVehicleTarget: Target? = null
+    private var autoConnect = false
+    private var autoSession = false
+    private var lastRecord: String? = null
+    private var autoWatch: Runnable? = null
+    private var autoStopWork: Runnable? = null
     private val settings by lazy { getSharedPreferences("projection", MODE_PRIVATE) }
 
     override fun onCreate() {
         super.onCreate()
 
         val savedModel = InstrumentModel.entries.find { it.name == settings.getString("model", null) }
+        autoConnect = settings.getBoolean("auto_connect", false)
         mutableState.update {
             it.copy(fps = settings.getInt("fps", 20).takeIf { fps -> fps in listOf(20, 25, 30) } ?: 20,
-                model = savedModel ?: it.model)
+                model = savedModel ?: it.model,
+                autoConnect = autoConnect)
         }
         vehicleBle = NinebotVehicleBle(this, ::record, ::vehicleNavigationChanged)
         p2p = P2pController(this, object : P2pController.Listener {
@@ -93,6 +104,7 @@ class ProjectionService : Service() {
                     output = if (next == null && autoOutput) "等待连接仪表" else it.output,
                 ) }
                 if (next != null) {
+                    cancelAutoStop()
                     val key = state.value.model.name
                     settings.edit().putString("target_name_" + key, next.target().name())
                         .putString("target_mac_" + key, next.target().mac()).apply()
@@ -101,6 +113,15 @@ class ProjectionService : Service() {
                     }
                     pendingVehicleTarget = null
                     if (autoOutput) startOutput(false)
+                    // 记忆自动连接：识别到记住的仪表后自动开启 CarLife。
+                    if (autoConnect && source == null) {
+                        autoSession = true
+                        record("自动连接：已找到记住的仪表 " + next.target().name() + "，正在启动 CarLife")
+                        startCarLife(withInstrument = true, canReconnect = true)
+                        openCarPlus()
+                    }
+                } else if (source != null) {
+                    scheduleAutoStop()
                 }
             }
             override fun connectionStatus(message: String, connecting: Boolean) {
@@ -108,6 +129,10 @@ class ProjectionService : Service() {
             }
         })
         if (state.value.model.directTcp) refreshInstrumentConnection()
+        if (autoConnect) {
+            keepRunning()
+            scheduleAutoWatch()
+        }
         val notifications = getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, "投屏会话", NotificationManager.IMPORTANCE_LOW))
     }
@@ -318,6 +343,97 @@ class ProjectionService : Service() {
         settings.edit().putString("output_area_${model.name}", bounded.encode()).apply()
     }
 
+    internal fun setAutoConnect(enabled: Boolean) {
+        autoConnect = enabled
+        settings.edit().putBoolean("auto_connect", enabled).apply()
+        mutableState.update { it.copy(autoConnect = enabled) }
+        record(
+            if (enabled) "已开启记忆自动连接：识别到记住的仪表后自动启动 CarLife，离开 3 分钟后自动停止"
+            else "已关闭记忆自动连接"
+        )
+        if (enabled) {
+            keepRunning()
+            scheduleAutoWatch()
+        } else {
+            stopAutoWatch()
+            cancelAutoStop()
+            releaseForegroundIfIdle()
+        }
+    }
+
+    private fun savedTargetFor(model: InstrumentModel): Target? {
+        val name = settings.getString("target_name_" + model.name, null) ?: return null
+        val mac = settings.getString("target_mac_" + model.name, null) ?: return null
+        if (!model.matches(name)) return null
+        return runCatching { Target(name, mac) }.getOrNull()
+    }
+
+    private fun hasWifiPermission(): Boolean {
+        val permission = if (android.os.Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
+        else Manifest.permission.ACCESS_FINE_LOCATION
+        return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    /** 记住的仪表周期性重连：没连上时每 20 秒尝试一次，连上后由 route 回调接管。 */
+    private fun scheduleAutoWatch() {
+        if (!autoConnect || autoWatch != null) return
+        val task = Runnable {
+            if (!autoConnect) return@Runnable
+            if (route == null && !state.value.connecting) {
+                val target = savedTargetFor(state.value.model)
+                if (target == null) {
+                    if (lastRecord != "自动连接：还没有记住的仪表") {
+                        record("自动连接：还没有记住的仪表")
+                    }
+                } else if (hasWifiPermission()) {
+                    p2p.connect(target, true)
+                } else if (lastRecord != "自动连接：缺少附近 Wi-Fi 权限") {
+                    record("自动连接：缺少附近 Wi-Fi 权限，请在系统设置中授予")
+                }
+            }
+            autoWatch?.let { main.postDelayed(it, AUTO_WATCH_MS) }
+        }
+        autoWatch = task
+        main.postDelayed(task, AUTO_WATCH_MS)
+    }
+
+    private fun stopAutoWatch() {
+        autoWatch?.let { main.removeCallbacks(it) }
+        autoWatch = null
+    }
+
+    /** 离开仪表信号后给 3 分钟：期间重新连上会取消，仍未连上则停止 CarLife。 */
+    private fun scheduleAutoStop() {
+        if (!autoConnect) return
+        cancelAutoStop()
+        record("仪表连接已断开，3 分钟内未恢复将自动停止 CarLife")
+        val work = Runnable {
+            autoStopWork = null
+            if (autoConnect && source != null) {
+                record("已离开仪表 3 分钟，自动停止 CarLife")
+                stopCarLife()
+            }
+        }
+        autoStopWork = work
+        main.postDelayed(work, AUTO_STOP_MS)
+    }
+
+    private fun cancelAutoStop() {
+        autoStopWork?.let { main.removeCallbacks(it) }
+        autoStopWork = null
+    }
+
+    private fun openCarPlus() {
+        val packageName = "com.oplus.ocar"
+        val direct = Intent().setComponent(ComponentName(packageName, "$packageName.CarlifeActivity"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { startActivity(direct) }.isSuccess) return
+        val menu = packageManager.getLaunchIntentForPackage(packageName)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (menu == null || runCatching { startActivity(menu) }.isFailure) {
+            record("自动连接：无法自动打开 Car+，请手动打开")
+        }
+    }
+
     internal fun startCarLife(withInstrument: Boolean = false, canReconnect: Boolean = false) {
         if (source != null) return
         if (state.value.testPattern) stopOutput()
@@ -410,8 +526,11 @@ class ProjectionService : Service() {
             mutableState.update { it.copy(output = "投屏已停止") }
         }
         session.close()
+        autoSession = false
+        cancelAutoStop()
         mutableState.update { it.copy(carLifeRunning = false, source = message) }
         record(message)
+        scheduleAutoWatch()
         releaseForegroundIfIdle()
     }
 
@@ -525,6 +644,8 @@ class ProjectionService : Service() {
     internal fun record(message: String) {
         if (message.isBlank()) return
         android.util.Log.i("CarWithin", message)
+        if (message == lastRecord) return
+        lastRecord = message
         val stamp = java.time.LocalTime.now().withNano(0).toString()
         mutableState.update { it.copy(logs = (listOf("$stamp $message") + it.logs).take(200)) }
     }
@@ -537,7 +658,7 @@ class ProjectionService : Service() {
         val notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_slideshow)
             .setContentTitle("CarWithin")
-            .setContentText("车联会话运行中")
+            .setContentText(if (autoConnect && source == null) "自动连接已开启，等待仪表" else "车联会话运行中")
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "停止", stop).build())
@@ -547,7 +668,7 @@ class ProjectionService : Service() {
     }
 
     private fun releaseForegroundIfIdle() {
-        if (source == null && output == null && foreground) {
+        if (source == null && output == null && !autoConnect && foreground) {
             foreground = false
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -565,6 +686,8 @@ class ProjectionService : Service() {
         p2p.close()
         receiver.shutdownNow()
         sender.shutdown()
+        stopAutoWatch()
+        cancelAutoStop()
         main.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
@@ -715,5 +838,7 @@ class ProjectionService : Service() {
     companion object {
         private const val CHANNEL = "projection"
         private const val STOP = "com.example.carwithin.STOP_PROJECTION"
+        private const val AUTO_WATCH_MS = 20_000L
+        private const val AUTO_STOP_MS = 180_000L
     }
 }
