@@ -102,7 +102,7 @@ final class ZxMotoConnection implements AutoCloseable {
 
     /** 0x06：周期上报手机窗口像素（长边在前），官方抓包为每 2 秒。 */
     void sendWindow(int width, int height) throws IOException {
-        send(ZxMotoProtocol.windowSize(width, height));
+        send(ZxMotoProtocol.windowPackets(width, height));
     }
 
     /** 关键帧时参数集各自成包，画面单独一包；一次 write 保证访问单元连续。 */

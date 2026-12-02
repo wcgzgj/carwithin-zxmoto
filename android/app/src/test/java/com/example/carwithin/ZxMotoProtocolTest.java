@@ -38,7 +38,8 @@ public class ZxMotoProtocolTest {
     }
 
     @Test public void windowReportPutsLongEdgeFirst() {
-        assertArrayEquals(RECORD487, ZxMotoProtocol.windowSize(1440, 3008));
+        assertArrayEquals(RECORD487, ZxMotoProtocol.windowSize(3008, 1440));
+        assertArrayEquals(RECORD487, ZxMotoProtocol.windowPackets(1440, 3008)[1]);
     }
 
     @Test public void timeSyncMatchesCaptureByteForByte() {

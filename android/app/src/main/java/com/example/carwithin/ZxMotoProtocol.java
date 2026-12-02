@@ -62,11 +62,16 @@ public final class ZxMotoProtocol {
         return packet(FUNC_START, le16(shortEdge, longEdge));
     }
 
-    /** 周期性上报手机横屏窗口像素尺寸，官方抓包为「长边 × 短边」。 */
+    /** 窗口尺寸单包：官方按「宽、高」原样发送，并连续发送正反两组。 */
     public static byte[] windowSize(int width, int height) {
         if (width < 1 || height < 1 || width > 65535 || height > 65535)
             throw new IllegalArgumentException("ZXMOTO 窗口尺寸异常");
-        return packet(FUNC_WINDOW, le16(Math.max(width, height), Math.min(width, height)));
+        return packet(FUNC_WINDOW, le16(width, height));
+    }
+
+    /** 官方每 2 秒连续发送 (宽,高) 与 (高,宽) 两组尺寸。 */
+    public static byte[][] windowPackets(int width, int height) {
+        return new byte[][]{windowSize(width, height), windowSize(height, width)};
     }
 
     /** 一帧视频：LE32 相对毫秒前缀 + Annex B 访问单元。 */
