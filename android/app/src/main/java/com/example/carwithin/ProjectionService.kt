@@ -593,7 +593,9 @@ class ProjectionService : Service() {
 
     internal fun startOutput(testPattern: Boolean) {
         val model = state.value.model
-        val direct = if (model.directTcp) resolveInstrumentAddress() else null
+        // P2P 直连时优先用车机组播地址和 P2P 网络；保存的 IP / 热点网络只作兜底。
+        val direct = if (model.directTcp) route?.remote() ?: resolveInstrumentAddress() else null
+        val directNetwork = if (model.directTcp) route?.network() ?: wifiNetwork() else null
         if (model.directTcp && direct == null && route == null) {
             record("张雪仪表未连接：请先扫描并连接仪表，或填写备用地址")
             return
@@ -612,7 +614,7 @@ class ProjectionService : Service() {
         } else model.profile
         var failed: String? = null
         session = InstrumentOutput(
-            this, route, direct, if (model.directTcp) wifiNetwork() else null,
+            this, route, direct, directNetwork,
             profile, if (testPattern) null else preview, displayArea(model),
             settings.width, settings.height,
             onStatus = { status ->

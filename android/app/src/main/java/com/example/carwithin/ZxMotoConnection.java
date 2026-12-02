@@ -174,6 +174,8 @@ final class ZxMotoConnection implements AutoCloseable {
         Socket socket = new Socket();
         try {
             if (network != null) network.bindSocket(socket);
+            listener.log("ZXMOTO 连接 " + remote.getHostAddress() + ":" + port
+                + "，网络=" + (network == null ? "默认" : network.toString()));
             socket.connect(new InetSocketAddress(remote, port), 3_000);
             socket.setSoTimeout(0);
             socket.setTcpNoDelay(true);
