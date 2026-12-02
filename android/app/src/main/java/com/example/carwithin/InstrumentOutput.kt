@@ -15,17 +15,18 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
     NINEBOT_SEVEN("九号 7 寸（实验）", StreamProfile.sevenInch()),
     TAILING("台铃 4.3 寸", StreamProfile.tailing43()),
     ZEEHO("极核 6.2 寸", StreamProfile.zeeho62()),
-    ZXMOTO("张雪 500RR / 820（实验）", StreamProfile.zxmoto());
+    ZXMOTO("张雪 820（实验）", StreamProfile.zxmoto()),
+    ZXMOTO_500("张雪 500RR", StreamProfile.zxmoto500());
 
     /** 张雪由手机连仪表热点后主动建 TCP，不走 Wi-Fi Direct。 */
-    val directTcp get() = this == ZXMOTO
+    val directTcp get() = this == ZXMOTO || this == ZXMOTO_500
     val supportsVehicleBle get() = this == NINEBOT_JPEG || this == NINEBOT_FIVE || this == NINEBOT_SEVEN
 
     fun matches(name: String?) = when (this) {
         NINEBOT_SEVEN -> name?.matches(Regex("DIRECT-[A-Za-z0-9]{8}")) == true
         TAILING -> DeviceCatalog.tailingCandidate(name)
         ZEEHO -> DeviceCatalog.zeehoCandidate(name)
-        ZXMOTO -> !name.isNullOrBlank()
+        ZXMOTO, ZXMOTO_500 -> !name.isNullOrBlank()
         else -> DeviceCatalog.ninebotCandidate(name)
     }
 }
@@ -162,7 +163,7 @@ internal class InstrumentOutput(
     fun lastSendAt(): Long = session.lastSendAt()
 
     companion object {
-        const val WIDTH = 1024
+        const val WIDTH = 848
         const val HEIGHT = 480
         const val FPS = 20
     }

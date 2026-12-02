@@ -491,7 +491,10 @@ class ProjectionService : Service() {
         if (source != null) return
         if (state.value.testPattern) stopOutput()
         keepRunning()
-        val session = CarLifeSession(state.value.fps)
+        val canvasModel = state.value.model
+        val canvasWidth = if (canvasModel.directTcp) canvasModel.profile.width() else InstrumentOutput.WIDTH
+        val canvasHeight = if (canvasModel.directTcp) canvasModel.profile.height() else InstrumentOutput.HEIGHT
+        val session = CarLifeSession(state.value.fps, canvasWidth, canvasHeight)
         source = session
         autoOutput = withInstrument
         needsVehicleNavigation = withInstrument && state.value.model.supportsVehicleBle && vehicleBle.state.value.saved != null
@@ -616,7 +619,9 @@ class ProjectionService : Service() {
         session = InstrumentOutput(
             this, route, direct, directNetwork,
             profile, if (testPattern) null else preview, displayArea(model),
-            settings.width, settings.height, settings.fps,
+            if (model.directTcp) model.profile.width() else settings.width,
+            if (model.directTcp) model.profile.height() else settings.height,
+            settings.fps,
             onStatus = { status ->
                 main.post {
                     if (output === session) mutableState.update { it.copy(output = status) }
@@ -869,8 +874,8 @@ class ProjectionService : Service() {
         super.onDestroy()
     }
 
-    private inner class CarLifeSession(fps: Int) : CarLifeLink.Callback, H264Decoder.Listener {
-        val link = CarLifeLink(this, InstrumentOutput.WIDTH, InstrumentOutput.HEIGHT, fps)
+    private inner class CarLifeSession(fps: Int, canvasWidth: Int, canvasHeight: Int) : CarLifeLink.Callback, H264Decoder.Listener {
+        val link = CarLifeLink(this, canvasWidth, canvasHeight, fps)
         private val surfaceDecoder = SurfaceAvcDecoder(main)
         private var instrumentDecoder: H264Decoder? = null
         private var instrumentWaitingForKey = false
@@ -880,8 +885,8 @@ class ProjectionService : Service() {
         private var lastReceived = 0L
         private var lastRendered = 0L
         private var lastRequested = 0L
-        private var width = InstrumentOutput.WIDTH
-        private var height = InstrumentOutput.HEIGHT
+        private var width = canvasWidth
+        private var height = canvasHeight
         private var lastPts = 0L
         private var lastReport = 0L
         private var lastVideoAt = 0L
