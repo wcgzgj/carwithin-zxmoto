@@ -68,7 +68,7 @@ final class ZxMotoConnection implements AutoCloseable {
             }
         }
         if (failure != null) throw failure;
-        if (parameters == null) throw new IOException("仪表未返回画面参数（" + remote.getHostAddress() + ":" + videoPort + "），请确认已进入仪表手机互联页面");
+        if (parameters == null) throw new IOException("仪表未返回画面参数（" + remote.getHostAddress() + ":" + videoPort + "）：若刚卡过，请在车机上退出并重新进入手机互联页面再试");
         Socket control = controlSocket;
         if (control != null) {
             try {
