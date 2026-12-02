@@ -33,6 +33,9 @@ final class ZxMotoConnection implements AutoCloseable {
     private volatile boolean heartbeatSeen;
     private volatile long lastFeedback;
     private long began;
+    private volatile long carTime;
+    private static final java.util.regex.Pattern TIMESTAMP =
+        java.util.regex.Pattern.compile("\"timestamp\"\\s*:\\s*\"?(\\d+)");
     private ZxMotoProtocol.Parameters parameters;
 
     ZxMotoConnection(Inet4Address remote, Network network,
@@ -118,6 +121,12 @@ final class ZxMotoConnection implements AutoCloseable {
         }
     }
 
+    /** 仪表回传的播放时间戳；为 0 表示还没收到，调用方不应据此判断延迟。 */
+    long lagFromCar(long elapsedMs) {
+        long reference = carTime;
+        return reference == 0 ? -1 : Math.abs(elapsedMs - reference);
+    }
+
     void checkHealth() throws IOException {
         if (closed) throw new IOException("ZXMOTO 会话已停止");
         if (failure != null) throw failure;
@@ -194,6 +203,15 @@ final class ZxMotoConnection implements AutoCloseable {
                         listener.log("ZXMOTO 触控 " + ZxMotoProtocol.hex(reply.touch(), 13) + "（暂不转发）");
                     } else {
                         String text = reply.text();
+                        java.util.regex.Matcher match = TIMESTAMP.matcher(text);
+                        if (match.find()) {
+                            try {
+                                carTime = Long.parseLong(match.group(1));
+                                lastFeedback = SystemClock.elapsedRealtime();
+                                if (!heartbeatSeen) listener.log("ZXMOTO 收到仪表时间戳 " + carTime);
+                            } catch (NumberFormatException ignored) {
+                            }
+                        }
                         if (text.contains("ver")) {
                             heartbeatSeen = true;
                             lastFeedback = SystemClock.elapsedRealtime();

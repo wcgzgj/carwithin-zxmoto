@@ -365,14 +365,13 @@ public final class MirrorSession {
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             format.setInteger(MediaFormat.KEY_BIT_RATE, target.bitrate());
             format.setInteger(MediaFormat.KEY_FRAME_RATE, target.fps());
-            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+            // 与官方 Erya SDK 对齐：CBR、2 秒 GOP，不强制 profile/level。
+            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+            format.setInteger(MediaFormat.KEY_BITRATE_MODE,
+                MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
             format.setInteger(MediaFormat.KEY_PRIORITY, 0);
             format.setInteger(MediaFormat.KEY_LATENCY, 1);
             if (Build.VERSION.SDK_INT >= 29) format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
-            format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
-            int level = target.avcLevel();
-            format.setInteger(MediaFormat.KEY_LEVEL, level == 30 ? MediaCodecInfo.CodecProfileLevel.AVCLevel3
-                : level == 31 ? MediaCodecInfo.CodecProfileLevel.AVCLevel31 : MediaCodecInfo.CodecProfileLevel.AVCLevel4);
             String name = new MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(format);
             listener.log("ZXMOTO 编码器候选：" + name + "，目标 " + target.width() + "×" + target.height() + "@" + target.fps());
             try {
@@ -409,6 +408,8 @@ public final class MirrorSession {
             byte[] sentCsd = new byte[0];
             long began = SystemClock.elapsedRealtime(), nextFrame = began, nextWindow = began + 2_000, nextStats = began + 1_000;
             long firstPts = -1, lastSubmittedAt = -1, lastFreshAt = began, lastRepeatLog = began;
+            long lastSyncRequest = 0;
+            boolean catchUp = false;
             int frames = 0, statFrames = 0, pending = 0;
             while (!stopped) {
                 long now = SystemClock.elapsedRealtime();
@@ -420,7 +421,20 @@ public final class MirrorSession {
                 // 与其它仪表一致：没有新画面时按 2 帧间隔重发上一帧，保持码流连续，
                 // 避免车机侧因长时间收不到数据停在最后一帧（iOS 也是每帧周期持续发送）。
                 boolean fresh = source.hasFreshFrame();
-                if (FramePacing.shouldSubmit(now, nextFrame, lastSubmittedAt, fresh, target.fps())) {
+                long lag = connection.lagFromCar(now - began);
+                if (lag > 2_000 && !catchUp) {
+                    catchUp = true;
+                    listener.log("ZXMOTO 进入追帧模式：仪表时间差 " + lag + "ms，只发送关键帧");
+                }
+                if (catchUp && now - lastSyncRequest > 1_000) {
+                    Bundle sync = new Bundle();
+                    sync.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+                    codec.setParameters(sync);
+                    lastSyncRequest = now;
+                }
+                boolean submit = FramePacing.shouldSubmit(now, nextFrame, lastSubmittedAt, fresh, target.fps());
+                if (catchUp) submit = fresh && submit;
+                if (submit) {
                     int input = source.draw(canvas, paint, frames) ? (gpu != null ? 0 : codec.dequeueInputBuffer(0)) : -1;
                     if (input >= 0) {
                         long pts = (now - began) * 1_000;
@@ -478,6 +492,10 @@ public final class MirrorSession {
                     }
                     if (firstPts < 0) firstPts = info.presentationTimeUs;
                     long milliseconds = Math.max(0, (info.presentationTimeUs - firstPts) / 1_000);
+                    if (catchUp && !key) {
+                        pending = Math.max(0, pending - 1);
+                        continue;
+                    }
                     packets.clear();
                     if (key) {
                         sets.clear();
@@ -498,6 +516,10 @@ public final class MirrorSession {
                     }
                     connection.send(packets.toArray(new byte[0][]));
                     lastSendAt = SystemClock.elapsedRealtime();
+                    if (catchUp && key) {
+                        catchUp = false;
+                        listener.log("ZXMOTO 追帧模式结束：已发送关键帧");
+                    }
                     if (frames == 0) listener.log("ZXMOTO 已发送首帧");
                     pending = Math.max(0, pending - 1);
                     frames++; statFrames++;
