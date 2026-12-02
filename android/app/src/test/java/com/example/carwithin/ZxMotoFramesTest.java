@@ -37,6 +37,13 @@ public class ZxMotoFramesTest {
         assertTrue(contains(packets.get(0), IDR));
     }
 
+    @Test public void laterKeyframeWithoutParameterSetsIsSent() {
+        List<byte[]> packets = new ArrayList<>();
+        ZxMotoFrames.buildInto(IDR, true, false, 1000, packets, new ByteArrayOutputStream());
+        assertEquals("后续关键帧只发 IDR", 1, packets.size());
+        assertTrue(contains(packets.get(0), IDR));
+    }
+
     @Test public void pFrameIsSinglePacket() {
         List<byte[]> packets = new ArrayList<>();
         ZxMotoFrames.buildInto(P, false, false, 2160, packets, new ByteArrayOutputStream());

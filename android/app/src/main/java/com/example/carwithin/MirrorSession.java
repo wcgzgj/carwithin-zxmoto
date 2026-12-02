@@ -490,9 +490,13 @@ public final class MirrorSession {
                     boolean needParameterSets = false;
                     if (key) {
                         needParameterSets = !parameterSetsSent || !java.util.Arrays.equals(sentCsd, csd);
-                        if (needParameterSets) data = Avc.join(csd, data);
-                        if (Avc.parameterSet(data, 7) == null || Avc.parameterSet(data, 8) == null)
-                            throw new IllegalStateException("关键帧缺少 SPS/PPS");
+                        if (needParameterSets) {
+                            // 只有需要重发参数集时才要求关键帧带 SPS/PPS；
+                            // 后续关键帧可以只带 IDR（官方码流也是如此）。
+                            data = Avc.join(csd, data);
+                            if (Avc.parameterSet(data, 7) == null || Avc.parameterSet(data, 8) == null)
+                                throw new IllegalStateException("关键帧缺少 SPS/PPS");
+                        }
                     }
                     long milliseconds = Math.max(0, now - sessionStart);
                     if (catchUp && !key) {
