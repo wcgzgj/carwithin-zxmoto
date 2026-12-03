@@ -638,6 +638,12 @@ class ProjectionService : Service() {
                 base.codec(), base.jpegQuality(), base.transport())
             else -> base
         }
+        // CarLife 的张雪画布实际按 20fps 推流；用户把“画面帧率”选到 25/30 时，
+        // 不能让编码器重复编码同一帧，白白增加 CPU 和码率。
+        val sourceFps = when (model) {
+            InstrumentModel.ZXMOTO, InstrumentModel.ZXMOTO_500 -> minOf(settings.fps, 20)
+            else -> settings.fps
+        }
         var failed: String? = null
         session = InstrumentOutput(
             this, route, direct, directNetwork,
@@ -648,7 +654,14 @@ class ProjectionService : Service() {
                 else -> settings.width
             },
             if (model.directTcp) (if (model == InstrumentModel.ZXMOTO_500) 400 else 480) else settings.height,
-            settings.fps,
+            sourceFps,
+            hardwareInput = settings.zxmotoHardware && model == InstrumentModel.ZXMOTO &&
+                !testPattern && source != null,
+            onHardwareSurface = { surface -> source?.attachHardwareSink(surface) ?: false },
+            onHardwareFallback = {
+                output?.disableHardwareInput()
+                source?.enableInstrument(true)
+            },
             onStatus = { status ->
                 main.post {
                     if (output === session) mutableState.update { it.copy(output = status) }
@@ -707,22 +720,27 @@ class ProjectionService : Service() {
                 }
                 val now = SystemClock.elapsedRealtime()
                 val last = current.lastSendAt()
-                if (last > 0 && now - last > 8_000) {
+                val ready = current.readyAt()
+                val sourceReady = state.value.testPattern || source?.hasPicture == true
+                val noFirstFrame = last == 0L && ready > 0 && sourceReady && now - ready > 10_000
+                if ((last > 0 && now - last > 8_000) || noFirstFrame) {
                     val within = now - restartWindowStart < 300_000
                     if (!within) {
                         restartWindowStart = now
                         restartCount = 0
                     }
                     restartCount++
-                    record("投屏 " + ((now - last) / 1000) + " 秒没有发出新帧，自动重建会话（第 " + restartCount + " 次）")
-                    if (restartCount <= 3) {
+                    val stalled = if (last > 0) "${(now - last) / 1000} 秒没有发出新帧"
+                    else "协商成功后 ${(now - ready) / 1000} 秒没有发出首帧"
+                    record("投屏 $stalled，自动重建会话（第 $restartCount 次）")
+                    if (restartCount <= 1) {
                         stopOutput("正在重建投屏会话")
                         main.postDelayed({
                             if (source != null && output == null) startOutput(false)
                         }, 800)
                     } else {
-                        record("重建次数过多，已停止投屏；请检查车机是否停在投屏页")
-                        stopOutput("投屏多次重建失败")
+                        record("投屏仍未恢复，请到车机退出并重新进入手机互联页面后再试")
+                        stopOutput("投屏未恢复，请重进车机互联页")
                     }
                     return
                 }
@@ -921,7 +939,7 @@ class ProjectionService : Service() {
         private var lastStallLog = 0L
         private var instrumentErrors = 0
         private var lastInstrumentKeyRequest = 0L
-        private var closed = false
+        @Volatile private var closed = false
         private val stallCheck = object : Runnable {
             override fun run() {
                 if (closed) return
@@ -973,9 +991,25 @@ class ProjectionService : Service() {
                     dispatch { record("CarLife 已接收首个完整关键帧") }
                 }
                 surfaceDecoder.feed(bytes, key, sps, pps, lastPts, width, height)
-                hardwareSink?.let { sink ->
+                val sink = hardwareSink
+                if (sink != null) {
+                    val droppedBefore = sink.dropped
                     runCatching { sink.feed(bytes, key, sps, pps, lastPts, width, height) }
-                        .onFailure { record("硬解直通解码失败，回退软解：" + it.message) }
+                        .onFailure { error ->
+                            record("硬解直通解码失败，回退软解：" + error.message)
+                            hardwareSink = null
+                            runCatching { sink.closeCodec() }
+                            val active = this@ProjectionService.output
+                            if (active != null) {
+                                active.disableHardwareInput()
+                                enableInstrument(true)
+                            }
+                        }
+                    if (hardwareSink === sink && sink.dropped > droppedBefore &&
+                        SystemClock.elapsedRealtime() - lastInstrumentKeyRequest > 3_000) {
+                        lastInstrumentKeyRequest = SystemClock.elapsedRealtime()
+                        receiver.execute { requestFrame() }
+                    }
                 }
                 if (hardwareSink == null) feedInstrument(bytes, key)
                 report()
@@ -986,7 +1020,12 @@ class ProjectionService : Service() {
 
         override fun onClosed(reason: String) = dispatch { finishSource(this, reason) }
         override fun onDecoderReady(width: Int, height: Int) = Unit
-        override fun onDecoderError(message: String) = dispatch {
+        /**
+         * 由 H264Decoder.feed 在 carlife-video 线程同步回调；此时 onVideoFrame 已持有本对象锁。
+         * 直接在同一把锁内恢复，避免主线程异步替换解码器与视频线程读取之间的竞态。
+         */
+        @Synchronized
+        override fun onDecoderError(message: String) {
             instrumentErrors++
             record("仪表解码异常（第 $instrumentErrors 次），尝试恢复：" + message)
             instrumentDecoder?.release()
@@ -995,7 +1034,7 @@ class ProjectionService : Service() {
             lastInstrumentKeyRequest = 0L
             if (instrumentErrors > 5) {
                 instrumentErrors = 0
-                stopOutput("仪表转码连续失败 · " + message)
+                dispatch { stopOutput("仪表转码连续失败 · " + message) }
             } else {
                 receiver.execute { requestFrame() }
             }
@@ -1027,13 +1066,14 @@ class ProjectionService : Service() {
             if (!link.isClosed) link.requestKeyframe()
         }
 
-        /** 硬解直通：把编码器输入 Surface 交给第二个硬解实例；失败返回 false 让调用方回退。 */
+        /** 硬解直通：把编码器输入 Surface 交给第二个硬解实例；失败返回 false 并恢复软解。 */
         @Synchronized
         fun attachHardwareSink(surface: Surface): Boolean {
             if (closed || !surface.isValid) return false
             hardwareSink?.let { return true }
-            return runCatching {
-                val sink = SurfaceAvcDecoder(main)
+            var sink: SurfaceAvcDecoder? = null
+            return try {
+                sink = SurfaceAvcDecoder(main, trackRendered = false)
                 sink.attach(surface)
                 hardwareSink = sink
                 instrumentDecoder?.release()
@@ -1042,8 +1082,11 @@ class ProjectionService : Service() {
                 preview.clear()
                 record("ZXMOTO 硬解直通：解码器已接到编码器 Surface")
                 true
-            }.getOrElse {
-                record("ZXMOTO 硬解直通初始化失败：" + it.message)
+            } catch (error: Exception) {
+                runCatching { sink?.closeCodec() }
+                hardwareSink = null
+                record("ZXMOTO 硬解直通初始化失败：" + error.message)
+                enableInstrument(true)
                 false
             }
         }

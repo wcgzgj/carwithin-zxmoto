@@ -232,7 +232,6 @@ public final class H264Decoder {
             int vRowStride = vp.getRowStride();
             int vPixStride = vp.getPixelStride();
 
-            long sumY = 0;
             int idx = 0;
             for (int y = 0; y < h; y++) {
                 int sourceY = crop.top + y;
@@ -244,11 +243,10 @@ public final class H264Decoder {
                     int Y = yb.get(yBase + sourceX * yPixStride) & 0xFF;
                     int U = ub.get(uBase + (sourceX >> 1) * uPixStride) & 0xFF;
                     int V = vb.get(vBase + (sourceX >> 1) * vPixStride) & 0xFF;
-                    sumY += Y;
                     argb[idx++] = yuv2rgb(Y, U, V);
                 }
             }
-            lastLuma = (int) (sumY / (long) (w * h));
+            // 亮度统计没有消费者（唯一监听者忽略该值）；去掉逐像素求和，降低解码线程 CPU。
             bitmap.setPixels(argb, 0, w, 0, 0, w, h);
             listener.onBitmap(bitmap);
         } finally {

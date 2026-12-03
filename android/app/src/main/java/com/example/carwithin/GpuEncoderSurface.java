@@ -23,6 +23,8 @@ final class GpuEncoderSurface implements AutoCloseable {
     private final AtomicBoolean texturePending=new AtomicBoolean();
     private final float[] textureMatrix=new float[16];
     private final FloatBuffer vertices=ByteBuffer.allocateDirect(16*4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+    private final FloatBuffer oesVertices=ByteBuffer.allocateDirect(16*4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+    private android.graphics.Rect contentRect;
     GpuEncoderSurface(Surface input,int width,int height) { this(input,width,height,false); }
     GpuEncoderSurface(Surface input,int width,int height,boolean externalInput) {
         this.input=input;this.width=width;this.height=height;
@@ -58,6 +60,8 @@ final class GpuEncoderSurface implements AutoCloseable {
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,GLES20.GL_TEXTURE_WRAP_T,GLES20.GL_CLAMP_TO_EDGE);
             // Bitmap first row is its top. Flip texture coordinates, not the displayed picture.
             vertices.put(new float[]{-1,-1,0,1, 1,-1,1,1, -1,1,0,0, 1,1,1,0}).position(0);
+            // SurfaceTexture 的 transform matrix 已包含生产端方向；OES 使用标准 UV，不能叠加 Bitmap 的翻转。
+            oesVertices.put(new float[]{-1,-1,0,0, 1,-1,1,0, -1,1,0,1, 1,1,1,1}).position(0);
             if(externalInput) setupExternal();
             checkGl("setup");
         } catch(RuntimeException e){close();throw e;}
@@ -95,19 +99,32 @@ final class GpuEncoderSurface implements AutoCloseable {
     /** 解码器输出尺寸（通常是 CarLife 画布），SurfaceTexture 按它做缓冲。 */
     void setDecoderSize(int w,int h){if(cameraTexture!=null&&w>0&&h>0)cameraTexture.setDefaultBufferSize(w,h);}
 
+    /** 编码画布上的内容区域（左上原点）；null 表示铺满。 */
+    void setContentRect(android.graphics.Rect rect){contentRect=rect==null?null:new android.graphics.Rect(rect);}
+
     /** 把解码器最新一帧画到编码器 Surface。返回是否真的画了。 */
     boolean pumpTexture() {
         if (cameraTexture==null||!texturePending.getAndSet(false)) return false;
         cameraTexture.updateTexImage();
         cameraTexture.getTransformMatrix(textureMatrix);
         GLES20.glViewport(0,0,width,height);
+        if(contentRect!=null) {
+            // 内容未铺满时先清整块编码画布，保证 FIT/画面边距外是黑色；铺满时省掉这次 clear。
+            if(contentRect.left>0||contentRect.top>0||contentRect.right<width||contentRect.bottom<height) {
+                GLES20.glClearColor(0f,0f,0f,1f);
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            }
+            int vx=contentRect.left,vy=height-contentRect.bottom;
+            int vw=Math.max(1,contentRect.width()),vh=Math.max(1,contentRect.height());
+            GLES20.glViewport(vx,vy,vw,vh);
+        }
         GLES20.glUseProgram(oesProgram);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,oesTexture);
         GLES20.glUniform1i(oesSampler,0);
         GLES20.glUniformMatrix4fv(oesMatrix,1,false,textureMatrix,0);
-        vertices.position(0);GLES20.glVertexAttribPointer(oesPosition,2,GLES20.GL_FLOAT,false,16,vertices);GLES20.glEnableVertexAttribArray(oesPosition);
-        vertices.position(2);GLES20.glVertexAttribPointer(oesUv,2,GLES20.GL_FLOAT,false,16,vertices);GLES20.glEnableVertexAttribArray(oesUv);
+        oesVertices.position(0);GLES20.glVertexAttribPointer(oesPosition,2,GLES20.GL_FLOAT,false,16,oesVertices);GLES20.glEnableVertexAttribArray(oesPosition);
+        oesVertices.position(2);GLES20.glVertexAttribPointer(oesUv,2,GLES20.GL_FLOAT,false,16,oesVertices);GLES20.glEnableVertexAttribArray(oesUv);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP,0,4);checkGl("draw external");
         long ptsNs=cameraTexture.getTimestamp();
         require(EGLExt.eglPresentationTimeANDROID(display,window,ptsNs),"eglPresentationTimeANDROID(external)");

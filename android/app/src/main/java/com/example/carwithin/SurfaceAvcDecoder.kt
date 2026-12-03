@@ -8,7 +8,11 @@ import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicLong
 
 /** Used by one CarLife session. Call feed, attach and close under that session's lock. */
-internal class SurfaceAvcDecoder(private val callbackHandler: Handler) {
+internal class SurfaceAvcDecoder(
+    private val callbackHandler: Handler,
+    /** 预览需要帧计数；硬解直通 sink 不需要，避免每帧向主线程 post 回调。 */
+    private val trackRendered: Boolean = true,
+) {
     private var surface: Surface? = null
     private var codec: MediaCodec? = null
     @Volatile private var activeDecoder: MediaCodec? = null
@@ -40,9 +44,11 @@ internal class SurfaceAvcDecoder(private val callbackHandler: Handler) {
                 format.setByteBuffer("csd-1", ByteBuffer.wrap(pps))
                 format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 2 * 1024 * 1024)
                 decoder.configure(format, output, null, 0)
-                decoder.setOnFrameRenderedListener({ instance, _, _ ->
-                    if (activeDecoder === instance) rendered.incrementAndGet()
-                }, callbackHandler)
+                if (trackRendered) {
+                    decoder.setOnFrameRenderedListener({ instance, _, _ ->
+                        if (activeDecoder === instance) rendered.incrementAndGet()
+                    }, callbackHandler)
+                }
                 decoder.start()
                 codec = decoder
                 activeDecoder = decoder

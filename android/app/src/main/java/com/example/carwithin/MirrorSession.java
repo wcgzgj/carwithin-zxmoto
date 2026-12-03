@@ -50,24 +50,29 @@ public final class MirrorSession {
     private volatile TailingConnection tailing;
     private volatile ZxMotoConnection zxmoto;
     private volatile long lastSendAt;
+    private volatile long readyAt;
     private int sourceFps;
-    private boolean hardwareInput;
+    private volatile boolean hardwareInput;
+    private final android.graphics.Rect hardwareRect;
 
     public MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,StreamProfile profile,FrameSource source,Listener listener) {
-        this(context,route,capture,repeatKey,profile,source,listener,null,null,0,0,0,false);
+        this(context,route,capture,repeatKey,profile,source,listener,null,null,0,0,0,false,null);
     }
     /** 直连仪表（张雪 ZXMOTO）：没有 Wi-Fi Direct 路由，自行给出发送地址与 CarLife 画布。 */
     public MirrorSession(android.content.Context context,Inet4Address remote,Network network,
                          int sourceWidth,int sourceHeight,int sourceFps,boolean hardwareInput,
+                         android.graphics.Rect hardwareRect,
                          StreamProfile profile,FrameSource source,Listener listener) {
-        this(context,null,null,false,profile,source,listener,remote,network,sourceWidth,sourceHeight,sourceFps,hardwareInput);
+        this(context,null,null,false,profile,source,listener,remote,network,sourceWidth,sourceHeight,sourceFps,hardwareInput,hardwareRect);
     }
     private MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,
                           StreamProfile profile,FrameSource source,Listener listener,
-                          Inet4Address remote,Network network,int sourceWidth,int sourceHeight,int sourceFps,boolean hardwareInput) {
+                          Inet4Address remote,Network network,int sourceWidth,int sourceHeight,int sourceFps,boolean hardwareInput,
+                          android.graphics.Rect hardwareRect) {
         this.context=context.getApplicationContext();this.route=route;this.capture=capture;this.repeatKey=repeatKey;this.profile=profile;this.listener=listener;
         this.directRemote=remote;this.directNetwork=network;
         this.sourceWidth=sourceWidth;this.sourceHeight=sourceHeight;this.sourceFps=sourceFps;this.hardwareInput=hardwareInput;
+        this.hardwareRect=hardwareRect;
         this.source=source!=null?source:(canvas,paint,frame)->{
             float scaleX=canvas.getWidth()/848f,scaleY=canvas.getHeight()/480f;
             canvas.save();canvas.scale(scaleX,scaleY);TestPattern.draw(canvas,paint,frame,profile.fps());canvas.restore();return true;
@@ -350,6 +355,7 @@ public final class MirrorSession {
             }
             if (negotiated == null) throw lastError != null ? lastError : new IOException("ZXMOTO 连接失败");
             if (stopped) return;
+            readyAt = SystemClock.elapsedRealtime();
             // 与 500RR 参考实现一致：视频时间戳以“会话开始”为基准，而不是首帧 PTS。
             long sessionStart = SystemClock.elapsedRealtime();
             int width = negotiated.width(), height = negotiated.height();
@@ -388,6 +394,7 @@ public final class MirrorSession {
                 codec = MediaCodec.createByCodecName(name);
                 codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
                 gpu = new GpuEncoderSurface(codec.createInputSurface(), target.width(), target.height(), hardwareInput);
+                if (hardwareRect != null) gpu.setContentRect(hardwareRect);
                 if (hardwareInput) {
                     gpu.setDecoderSize(sourceWidth, sourceHeight);
                     android.view.Surface sink = gpu.decoderSurface();
@@ -528,7 +535,7 @@ public final class MirrorSession {
                                 throw new IllegalStateException("关键帧缺少 SPS/PPS");
                         }
                     }
-                    long milliseconds = Math.max(0, now - sessionStart);
+                    long milliseconds = Math.max(0, SystemClock.elapsedRealtime() - sessionStart);
                     if (catchUp && !key) {
                         pending = Math.max(0, pending - 1);
                         continue;
@@ -597,6 +604,12 @@ public final class MirrorSession {
 
     /** 最近一次成功发送视频包的时间（elapsedRealtime），供上层看门狗判断是否卡死。 */
     public long lastSendAt() { return lastSendAt; }
+
+    /** 协商完成、可以开始编码的时间；0 表示尚未就绪。 */
+    public long readyAt() { return readyAt; }
+
+    /** 运行时从硬解直通切回软解；发送循环下一轮会改走 Bitmap→GL 上传。 */
+    public void disableHardwareInput() { hardwareInput = false; }
 
     /** 0x06 上报手机横屏像素尺寸，按官方抓包取真实分辨率。 */
     private android.graphics.Point phoneSize() {

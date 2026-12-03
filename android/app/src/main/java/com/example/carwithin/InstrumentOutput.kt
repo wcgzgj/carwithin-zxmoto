@@ -133,6 +133,19 @@ internal class InstrumentOutput(
     onLog: (String) -> Unit,
     onFinished: (String?) -> Unit,
 ) {
+    /** 硬解直通时内容在编码画布上的目标矩形；软解路径由 VideoPreview 自己画黑边。 */
+    private val hardwareRect: android.graphics.Rect? = if (hardwareInput) {
+        val usableWidth = (profile.width() - displayArea.left - displayArea.right).coerceAtLeast(1)
+        val usableHeight = (profile.height() - displayArea.top - displayArea.bottom).coerceAtLeast(1)
+        val bounds = profile.rect(sourceWidth, sourceHeight, usableWidth, usableHeight)
+        android.graphics.Rect(
+            displayArea.left + bounds[0].toInt(),
+            displayArea.top + bounds[1].toInt(),
+            displayArea.left + bounds[2].toInt(),
+            displayArea.top + bounds[3].toInt(),
+        )
+    } else null
+
     private val listener = object : MirrorSession.Listener {
         override fun log(message: String) {
             if (!message.startsWith("FPS：") && !message.startsWith("手机耗时") &&
@@ -155,7 +168,7 @@ internal class InstrumentOutput(
         requireNotNull(remote) { "张雪仪表地址未就绪" }
         MirrorSession(
             context, remote, directNetwork ?: route?.network(), sourceWidth, sourceHeight, sourceFps, hardwareInput,
-            profile, preview?.source(profile, displayArea), listener,
+            hardwareRect, profile, preview?.source(profile, displayArea), listener,
         )
     } else {
         MirrorSession(
@@ -167,6 +180,8 @@ internal class InstrumentOutput(
     fun run() = session.run()
     fun stop() = session.stop()
     fun lastSendAt(): Long = session.lastSendAt()
+    fun readyAt(): Long = session.readyAt()
+    fun disableHardwareInput() = session.disableHardwareInput()
 
     companion object {
         const val WIDTH = 848

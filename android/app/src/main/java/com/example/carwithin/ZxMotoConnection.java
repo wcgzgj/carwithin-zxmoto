@@ -281,7 +281,18 @@ final class ZxMotoConnection implements AutoCloseable {
             try {
                 InputStream in = control.getInputStream();
                 while (!closed) {
-                    if (in.read() != 0x45 || in.read() != 0x59) continue;
+                    int first = in.read();
+                    if (first < 0) {
+                        if (!closed) listener.log("ZXMOTO 控制通道已关闭（仪表端 EOF）");
+                        return;
+                    }
+                    if (first != 0x45) continue;
+                    int second = in.read();
+                    if (second < 0) {
+                        if (!closed) listener.log("ZXMOTO 控制通道已关闭（仪表端 EOF）");
+                        return;
+                    }
+                    if (second != 0x59) continue;
                     byte[] head = ZxMotoProtocol.exact(in, 8);
                     int jsonLength = ((head[0] & 0xFF) << 24) | ((head[1] & 0xFF) << 16) | ((head[2] & 0xFF) << 8) | (head[3] & 0xFF);
                     int extraLength = ((head[4] & 0xFF) << 24) | ((head[5] & 0xFF) << 16) | ((head[6] & 0xFF) << 8) | (head[7] & 0xFF);
