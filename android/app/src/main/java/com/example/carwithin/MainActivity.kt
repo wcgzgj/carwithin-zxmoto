@@ -420,24 +420,18 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                         if (state.model == InstrumentModel.ZXMOTO) {
-                                            var canvasExpanded by remember { mutableStateOf(false) }
+                                            var fillExpanded by remember { mutableStateOf(false) }
                                             Box {
-                                                Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Green, "820 画布",
-                                                    "${state.zxmotoCanvas}×${if (state.zxmotoCanvas == 800) 400 else 480}",
-                                                    enabled = idle, selector = true) { canvasExpanded = true }
-                                                DropdownMenu(canvasExpanded, { canvasExpanded = false }) {
-                                                    listOf(1024, 848, 800).forEach { width ->
+                                                Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Green, "820 画面",
+                                                    if (state.zxmotoFill) "铺满（轻微拉伸）" else "保持比例（黑边）",
+                                                    enabled = idle, selector = true) { fillExpanded = true }
+                                                DropdownMenu(fillExpanded, { fillExpanded = false }) {
+                                                    listOf(true, false).forEach { fill ->
                                                         DropdownMenuItem(
-                                                            text = {
-                                                                Text(when (width) {
-                                                                    1024 -> "1024×480（清晰）"
-                                                                    848 -> "848×480（均衡）"
-                                                                    else -> "800×400（最流畅）"
-                                                                })
-                                                            },
+                                                            text = { Text(if (fill) "铺满画面（轻微拉伸）" else "保持比例（两侧黑边）") },
                                                             onClick = {
-                                                                service?.selectCanvas(width)
-                                                                canvasExpanded = false
+                                                                service?.selectFill(fill)
+                                                                fillExpanded = false
                                                             })
                                                     }
                                                 }
