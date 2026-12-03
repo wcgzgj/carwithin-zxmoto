@@ -186,16 +186,18 @@ final class GpuEncoderSurface implements AutoCloseable {
             previewWindow=EGL14.eglCreateWindowSurface(display,eglConfig,next,new int[]{EGL14.EGL_NONE},0);
             if(previewWindow==null||previewWindow==EGL14.EGL_NO_SURFACE) {
                 previewWindow=EGL14.EGL_NO_SURFACE;
-                previewSource=null;
+                previewSource=next;
                 previewWindowActive=false;
+                android.util.Log.w("CarWithin","GL 预览窗口创建失败，手机预览将保持空白");
             } else {
                 previewWindowActive=true;
                 previewNeedsRedraw=true;
             }
         } catch(RuntimeException error) {
             previewWindow=EGL14.EGL_NO_SURFACE;
-            previewSource=null;
+            previewSource=next;
             previewWindowActive=false;
+            android.util.Log.w("CarWithin","GL 预览窗口创建异常：" + error.getMessage());
         }
     }
 
@@ -233,7 +235,13 @@ final class GpuEncoderSurface implements AutoCloseable {
             failed=true;
         } finally {
             if(!EGL14.eglMakeCurrent(display,window,window,context)) failed=true;
-            if(failed) releasePreviewWindow();
+            if(failed) {
+                android.util.Log.w("CarWithin","GL 预览绘制失败，释放预览窗口");
+                Surface failedSource=previewSurface;
+                releasePreviewWindow();
+                // 同一个 Surface 不每帧重试；换 Surface 或重新 attach 时再建窗口。
+                previewSource=failedSource;
+            }
         }
     }
 
