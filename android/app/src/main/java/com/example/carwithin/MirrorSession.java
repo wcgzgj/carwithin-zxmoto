@@ -54,6 +54,8 @@ public final class MirrorSession {
     private int sourceFps;
     private volatile boolean hardwareInput;
     private final android.graphics.Rect hardwareRect;
+    private volatile android.view.Surface previewSurface;
+    private volatile GpuEncoderSurface gpuSurface;
 
     public MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,StreamProfile profile,FrameSource source,Listener listener) {
         this(context,route,capture,repeatKey,profile,source,listener,null,null,0,0,0,false,null);
@@ -394,6 +396,8 @@ public final class MirrorSession {
                 codec = MediaCodec.createByCodecName(name);
                 codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
                 gpu = new GpuEncoderSurface(codec.createInputSurface(), target.width(), target.height(), hardwareInput);
+                gpuSurface = gpu;
+                gpu.setPreviewSurface(previewSurface);
                 if (hardwareRect != null) gpu.setContentRect(hardwareRect);
                 if (hardwareInput) {
                     gpu.setDecoderSize(sourceWidth, sourceHeight);
@@ -409,9 +413,16 @@ public final class MirrorSession {
                 }
                 codec.start();
             } catch (Exception error) {
+                boolean attemptedHardware = hardwareInput;
+                hardwareInput = false;
+                disableHardwareInput();
+                // 先让 CarLife 侧关掉硬解 sink，再释放编码器 Surface，避免解码器仍向已释放的
+                // Surface 输出；随后重建 YUV 编码器并使用软件转码链路。
+                if (attemptedHardware) {
+                    try { listener.onHardwareFallback(); } catch (Exception ignored) {}
+                }
                 if (gpu != null) { gpu.close(); gpu = null; }
                 if (codec != null) { codec.release(); codec = null; }
-                hardwareInput = false;
                 listener.log("ZXMOTO Surface 输入不可用，回退 YUV：" + error.getMessage());
                 format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
                 name = new MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(format);
@@ -471,28 +482,33 @@ public final class MirrorSession {
                 if (hardwareInput) {
                     // 帧由解码器直接推进编码器 Surface，这里只负责把新帧画进去。
                     gpu.pumpTexture();
-                } else if (submit) {
-                    int input = source.draw(canvas, paint, frames) ? (gpu != null ? 0 : codec.dequeueInputBuffer(0)) : -1;
-                    if (input >= 0) {
-                        long pts = (now - began) * 1_000;
-                        if (gpu != null) gpu.submit(bitmap, pts, source.freshFrame());
-                        else {
-                            bitmap.getPixels(rgb, 0, target.width(), 0, 0, target.width(), target.height());
-                            Image image = codec.getInputImage(input);
-                            if (image == null) throw new IllegalStateException("编码器未提供 YUV 输入图像，需适配此手机输入格式");
-                            try { writeYuv(image, rgb, target.width(), target.height(), yRow); } finally { image.close(); }
-                            codec.queueInputBuffer(input, 0, target.width() * target.height() * 3 / 2, pts, 0);
+                } else {
+                    // 从硬解切回软解时，先由 GL 线程释放预览窗口，避免和 surfaceDecoder
+                    // 同时把同一个 Surface 当生产者。
+                    if (gpu != null) gpu.releasePreviewOnGlThread();
+                    if (submit) {
+                        int input = source.draw(canvas, paint, frames) ? (gpu != null ? 0 : codec.dequeueInputBuffer(0)) : -1;
+                        if (input >= 0) {
+                            long pts = (now - began) * 1_000;
+                            if (gpu != null) gpu.submit(bitmap, pts, source.freshFrame());
+                            else {
+                                bitmap.getPixels(rgb, 0, target.width(), 0, 0, target.width(), target.height());
+                                Image image = codec.getInputImage(input);
+                                if (image == null) throw new IllegalStateException("编码器未提供 YUV 输入图像，需适配此手机输入格式");
+                                try { writeYuv(image, rgb, target.width(), target.height(), yRow); } finally { image.close(); }
+                                codec.queueInputBuffer(input, 0, target.width() * target.height() * 3 / 2, pts, 0);
+                            }
+                            source.submitted();
+                            lastSubmittedAt = now;
+                            if (fresh) {
+                                lastFreshAt = now;
+                            } else if (now - lastFreshAt > 5_000 && now - lastRepeatLog > 10_000) {
+                                lastRepeatLog = now;
+                                listener.log("CarLife 已 " + ((now - lastFreshAt) / 1000) + " 秒没有新画面，正在重发上一帧");
+                            }
+                            pending++;
+                            nextFrame = FramePacing.nextDeadline(now, nextFrame, target.fps());
                         }
-                        source.submitted();
-                        lastSubmittedAt = now;
-                        if (fresh) {
-                            lastFreshAt = now;
-                        } else if (now - lastFreshAt > 5_000 && now - lastRepeatLog > 10_000) {
-                            lastRepeatLog = now;
-                            listener.log("CarLife 已 " + ((now - lastFreshAt) / 1000) + " 秒没有新画面，正在重发上一帧");
-                        }
-                        pending++;
-                        nextFrame = FramePacing.nextDeadline(now, nextFrame, target.fps());
                     }
                 }
                 int output;
@@ -595,6 +611,7 @@ public final class MirrorSession {
             if (connection != null) connection.close();
             zxmoto = null;
             if (codec != null) { try { codec.stop(); } catch (Exception ignored) {} codec.release(); }
+            gpuSurface = null;
             if (gpu != null) gpu.close();
             if (bitmap != null) bitmap.recycle();
             source.close();
@@ -608,8 +625,26 @@ public final class MirrorSession {
     /** 协商完成、可以开始编码的时间；0 表示尚未就绪。 */
     public long readyAt() { return readyAt; }
 
-    /** 运行时从硬解直通切回软解；发送循环下一轮会改走 Bitmap→GL 上传。 */
-    public void disableHardwareInput() { hardwareInput = false; }
+    /** 运行时从硬解直通切回软解；发送循环下一轮会改走 Bitmap→GL 上传并释放 GL 预览窗口。 */
+    public void disableHardwareInput() {
+        hardwareInput = false;
+        previewSurface = null;
+        GpuEncoderSurface gpu = gpuSurface;
+        if (gpu != null) gpu.setPreviewSurface(null);
+    }
+
+    /** 手机预览 Surface；单解码器硬解模式下同一个 GL 纹理同时画到预览和编码器。 */
+    public void setPreviewSurface(android.view.Surface surface) {
+        previewSurface = surface;
+        GpuEncoderSurface gpu = gpuSurface;
+        if (gpu != null) gpu.setPreviewSurface(surface);
+    }
+
+    /** GL 预览是否仍占用手机 Surface；软解接管前由上层等待它释放。 */
+    public boolean previewActive() {
+        GpuEncoderSurface gpu = gpuSurface;
+        return gpu != null && gpu.previewActive();
+    }
 
     /** 0x06 上报手机横屏像素尺寸，按官方抓包取真实分辨率。 */
     private android.graphics.Point phoneSize() {

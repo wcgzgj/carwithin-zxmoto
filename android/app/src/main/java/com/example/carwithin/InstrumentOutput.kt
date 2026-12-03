@@ -182,6 +182,8 @@ internal class InstrumentOutput(
     fun lastSendAt(): Long = session.lastSendAt()
     fun readyAt(): Long = session.readyAt()
     fun disableHardwareInput() = session.disableHardwareInput()
+    fun setPreviewSurface(surface: android.view.Surface?) = session.setPreviewSurface(surface)
+    fun previewActive(): Boolean = session.previewActive()
 
     companion object {
         const val WIDTH = 848

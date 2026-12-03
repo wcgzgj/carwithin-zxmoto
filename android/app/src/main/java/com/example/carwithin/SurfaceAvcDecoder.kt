@@ -9,8 +9,8 @@ import java.util.concurrent.atomic.AtomicLong
 
 /** Used by one CarLife session. Call feed, attach and close under that session's lock. */
 internal class SurfaceAvcDecoder(
-    private val callbackHandler: Handler,
-    /** 预览需要帧计数；硬解直通 sink 不需要，避免每帧向主线程 post 回调。 */
+    /** 帧回调线程；当前预览与单解码器 sink 都传 main。 */
+    private val callbackHandler: Handler?,
     private val trackRendered: Boolean = true,
 ) {
     private var surface: Surface? = null

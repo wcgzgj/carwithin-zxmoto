@@ -66,6 +66,7 @@ class ProjectionService : Service() {
     private val preview = VideoPreview()
     private val wifiJoiner by lazy { WifiJoiner(this) }
     private var previewSurface: Surface? = null
+    private var previewSuspended = false
     private lateinit var p2p: P2pController
     internal lateinit var vehicleBle: NinebotVehicleBle
         private set
@@ -98,10 +99,12 @@ class ProjectionService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    previewSuspended = true
                     source?.suspendPreview()
                     record("锁屏：暂停预览解码，仪表输出继续")
                 }
                 Intent.ACTION_SCREEN_ON -> {
+                    previewSuspended = false
                     source?.resumePreview(previewSurface)
                 }
             }
@@ -658,10 +661,7 @@ class ProjectionService : Service() {
             hardwareInput = settings.zxmotoHardware && model == InstrumentModel.ZXMOTO &&
                 !testPattern && source != null,
             onHardwareSurface = { surface -> source?.attachHardwareSink(surface) ?: false },
-            onHardwareFallback = {
-                output?.disableHardwareInput()
-                source?.enableInstrument(true)
-            },
+            onHardwareFallback = { source?.detachHardwareSink() },
             onStatus = { status ->
                 main.post {
                     if (output === session) mutableState.update { it.copy(output = status) }
@@ -772,9 +772,10 @@ class ProjectionService : Service() {
     private fun stopOutput(message: String = "投屏已停止") {
         val session = output ?: return
         stopSendWatchdog()
+        // 先让 CarLife 侧释放硬解 sink / 预览，再停发送会话。
+        source?.enableInstrument(false)
         output = null
         session.stop()
-        source?.enableInstrument(false)
         mutableState.update { it.copy(outputRunning = false, testPattern = false, output = message) }
         updateWakeLock()
         refreshNotification()
@@ -990,20 +991,15 @@ class ProjectionService : Service() {
                     hasPicture = true
                     dispatch { record("CarLife 已接收首个完整关键帧") }
                 }
-                surfaceDecoder.feed(bytes, key, sps, pps, lastPts, width, height)
+                // 单解码器硬解模式下预览由同一个 GL 纹理输出，不再解第二遍。
+                if (hardwareSink == null) surfaceDecoder.feed(bytes, key, sps, pps, lastPts, width, height)
                 val sink = hardwareSink
                 if (sink != null) {
                     val droppedBefore = sink.dropped
                     runCatching { sink.feed(bytes, key, sps, pps, lastPts, width, height) }
                         .onFailure { error ->
                             record("硬解直通解码失败，回退软解：" + error.message)
-                            hardwareSink = null
-                            runCatching { sink.closeCodec() }
-                            val active = this@ProjectionService.output
-                            if (active != null) {
-                                active.disableHardwareInput()
-                                enableInstrument(true)
-                            }
+                            detachHardwareSink()
                         }
                     if (hardwareSink === sink && sink.dropped > droppedBefore &&
                         SystemClock.elapsedRealtime() - lastInstrumentKeyRequest > 3_000) {
@@ -1045,20 +1041,32 @@ class ProjectionService : Service() {
 
         @Synchronized
         fun attach(surface: Surface?) {
-            if (!closed) surfaceDecoder.attach(surface)
+            if (closed) return
+            if (hardwareSink != null) {
+                // 单解码器：预览 Surface 交给 MirrorSession 的 GL 渲染器；锁屏期间保持关闭。
+                this@ProjectionService.output?.setPreviewSurface(
+                    if (this@ProjectionService.previewSuspended) null else surface
+                )
+                surfaceDecoder.attach(null)
+            } else {
+                surfaceDecoder.attach(surface)
+            }
         }
 
-        /** 锁屏时停掉预览解码，只保留仪表输出，降低耗电。 */
+        /** 锁屏时停掉预览输出，只保留仪表编码，降低耗电。 */
         @Synchronized
         fun suspendPreview() {
-            if (!closed) surfaceDecoder.attach(null)
+            if (closed) return
+            if (hardwareSink != null) this@ProjectionService.output?.setPreviewSurface(null)
+            surfaceDecoder.attach(null)
         }
 
-        /** 亮屏后恢复预览；解码器会在下一个关键帧重建。 */
+        /** 亮屏后恢复预览；软解路径会在下一个关键帧重建解码器。 */
         @Synchronized
         fun resumePreview(surface: Surface?) {
             if (closed || surface?.isValid != true) return
-            surfaceDecoder.attach(surface)
+            if (hardwareSink != null) this@ProjectionService.output?.setPreviewSurface(surface)
+            else surfaceDecoder.attach(surface)
             receiver.execute { requestFrame() }
         }
 
@@ -1073,18 +1081,27 @@ class ProjectionService : Service() {
             hardwareSink?.let { return true }
             var sink: SurfaceAvcDecoder? = null
             return try {
-                sink = SurfaceAvcDecoder(main, trackRendered = false)
+                // 单解码器：同一个 sink 同时供编码器和预览使用，帧回调用于预览 FPS 计数。
+                sink = SurfaceAvcDecoder(main)
                 sink.attach(surface)
                 hardwareSink = sink
+                lastRendered = 0
+                lastReport = SystemClock.elapsedRealtime()
                 instrumentDecoder?.release()
                 instrumentDecoder = null
                 instrumentWaitingForKey = false
+                // 停掉预览的第二路 MediaCodec；预览改由 GL 同一纹理输出。
+                surfaceDecoder.attach(null)
+                this@ProjectionService.output?.setPreviewSurface(
+                    if (this@ProjectionService.previewSuspended) null else this@ProjectionService.previewSurface
+                )
                 preview.clear()
-                record("ZXMOTO 硬解直通：解码器已接到编码器 Surface")
+                record("ZXMOTO 硬解直通：解码器已接到编码器 Surface（单解码 + GL 预览）")
                 true
             } catch (error: Exception) {
                 runCatching { sink?.closeCodec() }
                 hardwareSink = null
+                this@ProjectionService.output?.setPreviewSurface(null)
                 record("ZXMOTO 硬解直通初始化失败：" + error.message)
                 enableInstrument(true)
                 false
@@ -1093,7 +1110,26 @@ class ProjectionService : Service() {
 
         @Synchronized
         fun enableInstrument(enabled: Boolean) {
-            if (hardwareSink != null && enabled) {
+            if (!enabled) {
+                // 输出停止：硬解 sink 必须一起关掉；同时把手机预览交还给 surfaceDecoder。
+                val sink = hardwareSink
+                hardwareSink = null
+                runCatching { sink?.closeCodec() }
+                val active = this@ProjectionService.output
+                active?.disableHardwareInput()
+                active?.setPreviewSurface(null)
+                lastRendered = 0
+                lastReport = SystemClock.elapsedRealtime()
+                instrumentDecoder?.release()
+                instrumentDecoder = null
+                instrumentWaitingForKey = false
+                preview.clear()
+                // 先摘掉预览解码器；等 GL 线程释放预览窗口后再重新挂上，避免争同一个 Surface。
+                surfaceDecoder.attach(null)
+                attachPreviewSoon()
+                return
+            }
+            if (hardwareSink != null) {
                 instrumentDecoder?.release()
                 instrumentDecoder = null
                 instrumentWaitingForKey = false
@@ -1101,12 +1137,46 @@ class ProjectionService : Service() {
                 return
             }
             instrumentDecoder?.release()
-            instrumentDecoder = if (enabled) H264Decoder(this) else null
-            instrumentWaitingForKey = enabled
+            instrumentDecoder = H264Decoder(this)
+            instrumentWaitingForKey = true
             instrumentErrors = 0
             lastInstrumentKeyRequest = 0L
             preview.clear()
-            if (enabled) receiver.execute { requestFrame() }
+            receiver.execute { requestFrame() }
+        }
+
+        /** 硬解失败/停止：关掉 sink，稍后把手机预览交还给 surfaceDecoder。 */
+        @Synchronized
+        fun detachHardwareSink() {
+            val sink = hardwareSink
+            hardwareSink = null
+            runCatching { sink?.closeCodec() }
+            val active = this@ProjectionService.output
+            active?.setPreviewSurface(null)
+            active?.disableHardwareInput()
+            lastRendered = 0
+            lastReport = SystemClock.elapsedRealtime()
+            instrumentDecoder?.release()
+            instrumentDecoder = null
+            instrumentWaitingForKey = false
+            preview.clear()
+            surfaceDecoder.attach(null)
+            if (!closed) {
+                attachPreviewSoon()
+                if (active != null) enableInstrument(true)
+            }
+        }
+
+        private fun attachPreviewSoon(attempt: Int = 0) {
+            main.postDelayed({
+                if (closed) return@postDelayed
+                val active = this@ProjectionService.output
+                if (active?.previewActive() == true && attempt < 20) {
+                    attachPreviewSoon(attempt + 1)
+                    return@postDelayed
+                }
+                attach(if (this@ProjectionService.previewSuspended) null else this@ProjectionService.previewSurface)
+            }, 300)
         }
 
         private fun feedInstrument(bytes: ByteArray, key: Boolean) {
@@ -1136,9 +1206,9 @@ class ProjectionService : Service() {
             }
             val duration = now - lastReport
             if (duration < 1000) return
-            val rendered = surfaceDecoder.framesRendered
-            val actualWidth = surfaceDecoder.width.takeIf { it > 0 } ?: width
-            val actualHeight = surfaceDecoder.height.takeIf { it > 0 } ?: height
+            val rendered = hardwareSink?.framesRendered ?: surfaceDecoder.framesRendered
+            val actualWidth = if (hardwareSink != null) width else surfaceDecoder.width.takeIf { it > 0 } ?: width
+            val actualHeight = if (hardwareSink != null) height else surfaceDecoder.height.takeIf { it > 0 } ?: height
             val description = String.format(
                 java.util.Locale.ROOT,
                 "CarLife %d×%d · 接收 %.1f / 预览 %.1f FPS",
@@ -1149,9 +1219,10 @@ class ProjectionService : Service() {
             lastReport = now
             lastReceived = received
             lastRendered = rendered
-            android.util.Log.i("CarWithinPreview", description + " · 解码输入丢帧 " + surfaceDecoder.dropped)
+            val dropped = hardwareSink?.dropped ?: surfaceDecoder.dropped
+            android.util.Log.i("CarWithinPreview", description + " · 解码输入丢帧 " + dropped)
             dispatch { mutableState.update { it.copy(source = description, width = actualWidth, height = actualHeight) } }
-            if (surfaceDecoder.needsKeyFrame && now - lastRequested >= 3000) {
+            if (hardwareSink == null && surfaceDecoder.needsKeyFrame && now - lastRequested >= 3000) {
                 lastRequested = now
                 receiver.execute { requestFrame() }
             }

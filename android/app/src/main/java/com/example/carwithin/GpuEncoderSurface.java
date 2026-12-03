@@ -14,6 +14,14 @@ final class GpuEncoderSurface implements AutoCloseable {
     private EGLDisplay display=EGL14.EGL_NO_DISPLAY;
     private EGLContext context=EGL14.EGL_NO_CONTEXT;
     private EGLSurface window=EGL14.EGL_NO_SURFACE;
+    private EGLConfig eglConfig;
+    // 单解码器：同一帧同时画到编码器 Surface 和手机预览 Surface。
+    private volatile Surface previewSurface;
+    private Surface previewSource;
+    private EGLSurface previewWindow=EGL14.EGL_NO_SURFACE;
+    private volatile boolean previewWindowActive;
+    private volatile boolean previewNeedsRedraw;
+    private boolean textureUpdated;
     private int program,texture,position,uv,sampler;
     private boolean textureReady;
     // 硬解直通：解码器输出到 SurfaceTexture，同一 EGL 上下文里再画到编码器 Surface。
@@ -36,9 +44,10 @@ final class GpuEncoderSurface implements AutoCloseable {
                 EGL14.EGL_RENDERABLE_TYPE,EGL14.EGL_OPENGL_ES2_BIT,EGL14.EGL_SURFACE_TYPE,EGL14.EGL_WINDOW_BIT,0x3142,1,EGL14.EGL_NONE};
             EGLConfig[] configs=new EGLConfig[1];int[] count=new int[1];
             require(EGL14.eglChooseConfig(display,attributes,0,configs,0,1,count,0) && count[0]>0,"eglChooseConfig(recordable)");
-            context=EGL14.eglCreateContext(display,configs[0],EGL14.EGL_NO_CONTEXT,new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION,2,EGL14.EGL_NONE},0);
+            eglConfig=configs[0];
+            context=EGL14.eglCreateContext(display,eglConfig,EGL14.EGL_NO_CONTEXT,new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION,2,EGL14.EGL_NONE},0);
             require(context!=EGL14.EGL_NO_CONTEXT,"eglCreateContext");
-            window=EGL14.eglCreateWindowSurface(display,configs[0],input,new int[]{EGL14.EGL_NONE},0);
+            window=EGL14.eglCreateWindowSurface(display,eglConfig,input,new int[]{EGL14.EGL_NONE},0);
             require(window!=EGL14.EGL_NO_SURFACE && EGL14.eglMakeCurrent(display,window,window,context),"eglMakeCurrent");
             String vertex="attribute vec2 aPosition;attribute vec2 aUv;varying vec2 vUv;void main(){gl_Position=vec4(aPosition,0.0,1.0);vUv=aUv;}";
             String fragment="precision mediump float;uniform sampler2D uTexture;varying vec2 vUv;void main(){gl_FragColor=texture2D(uTexture,vUv);}";
@@ -102,11 +111,43 @@ final class GpuEncoderSurface implements AutoCloseable {
     /** 编码画布上的内容区域（左上原点）；null 表示铺满。 */
     void setContentRect(android.graphics.Rect rect){contentRect=rect==null?null:new android.graphics.Rect(rect);}
 
-    /** 把解码器最新一帧画到编码器 Surface。返回是否真的画了。 */
+    /** 手机预览 Surface；null 表示只输出仪表。可从任意线程调用。 */
+    void setPreviewSurface(Surface surface){if(surface==previewSurface)return;previewSurface=surface;previewNeedsRedraw=true;}
+
+    /** 预览窗口是否仍占用手机 Surface；软解接管前必须等它释放。 */
+    boolean previewActive(){return previewWindowActive;}
+
+    /** 软解路径接管预览前，在 GL 线程释放预览窗口，避免和 MediaCodec 争同一个 Surface。 */
+    void releasePreviewOnGlThread() {
+        if(display==EGL14.EGL_NO_DISPLAY||previewWindow==EGL14.EGL_NO_SURFACE) return;
+        Surface next=previewSurface;
+        if(next!=null&&next.isValid()) return;
+        EGL14.eglMakeCurrent(display,window,window,context);
+        releasePreviewWindow();
+    }
+
+    /** 把解码器最新一帧画到编码器 Surface，并同步刷新手机预览。返回是否画了新帧。 */
     boolean pumpTexture() {
-        if (cameraTexture==null||!texturePending.getAndSet(false)) return false;
-        cameraTexture.updateTexImage();
-        cameraTexture.getTransformMatrix(textureMatrix);
+        if(cameraTexture==null) return false;
+        updatePreviewWindow();
+        boolean drew=false;
+        if(texturePending.getAndSet(false)) {
+            cameraTexture.updateTexImage();
+            cameraTexture.getTransformMatrix(textureMatrix);
+            textureUpdated=true;
+            drawEncoder();
+            drew=true;
+        }
+        if(previewWindow!=EGL14.EGL_NO_SURFACE && textureUpdated && (drew||previewNeedsRedraw)) {
+            drawPreview();
+            previewNeedsRedraw=false;
+        }
+        return drew;
+    }
+
+    /** 把最新 OES 纹理画到编码器输入 Surface（仪表输出）。 */
+    private void drawEncoder() {
+        require(EGL14.eglMakeCurrent(display,window,window,context),"eglMakeCurrent(encoder)");
         GLES20.glViewport(0,0,width,height);
         if(contentRect!=null) {
             // 内容未铺满时先清整块编码画布，保证 FIT/画面边距外是黑色；铺满时省掉这次 clear。
@@ -129,10 +170,75 @@ final class GpuEncoderSurface implements AutoCloseable {
         long ptsNs=cameraTexture.getTimestamp();
         require(EGLExt.eglPresentationTimeANDROID(display,window,ptsNs),"eglPresentationTimeANDROID(external)");
         require(EGL14.eglSwapBuffers(display,window),"eglSwapBuffers(external)");
-        return true;
+    }
+
+    /** 在 GL 线程按需创建/销毁预览窗口；Surface 失效或换新时自动重建。 */
+    private void updatePreviewWindow() {
+        Surface next=previewSurface;
+        if(next==previewSource) {
+            if(previewWindow!=EGL14.EGL_NO_SURFACE && (next==null||!next.isValid())) releasePreviewWindow();
+            return;
+        }
+        releasePreviewWindow();
+        previewSource=next;
+        if(next==null||!next.isValid()) return;
+        try {
+            previewWindow=EGL14.eglCreateWindowSurface(display,eglConfig,next,new int[]{EGL14.EGL_NONE},0);
+            if(previewWindow==null||previewWindow==EGL14.EGL_NO_SURFACE) {
+                previewWindow=EGL14.EGL_NO_SURFACE;
+                previewSource=null;
+                previewWindowActive=false;
+            } else {
+                previewWindowActive=true;
+                previewNeedsRedraw=true;
+            }
+        } catch(RuntimeException error) {
+            previewWindow=EGL14.EGL_NO_SURFACE;
+            previewSource=null;
+            previewWindowActive=false;
+        }
+    }
+
+    private void releasePreviewWindow() {
+        if(previewWindow!=EGL14.EGL_NO_SURFACE) {
+            EGL14.eglDestroySurface(display,previewWindow);
+            previewWindow=EGL14.EGL_NO_SURFACE;
+        }
+        previewSource=null;
+        previewWindowActive=false;
+        previewNeedsRedraw=false;
+    }
+
+    /** 把当前 OES 纹理画到手机预览窗口；失败只关闭预览，不影响仪表编码。 */
+    private void drawPreview() {
+        boolean failed=false;
+        try {
+            if(!EGL14.eglMakeCurrent(display,previewWindow,previewWindow,context)){failed=true;return;}
+            EGL14.eglSwapInterval(display,0);
+            int[] pw=new int[1],ph=new int[1];
+            if(!EGL14.eglQuerySurface(display,previewWindow,EGL14.EGL_WIDTH,pw,0) ||
+               !EGL14.eglQuerySurface(display,previewWindow,EGL14.EGL_HEIGHT,ph,0) ||
+               pw[0]<=0||ph[0]<=0){failed=true;return;}
+            GLES20.glViewport(0,0,pw[0],ph[0]);
+            GLES20.glUseProgram(oesProgram);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,oesTexture);
+            GLES20.glUniform1i(oesSampler,0);
+            GLES20.glUniformMatrix4fv(oesMatrix,1,false,textureMatrix,0);
+            oesVertices.position(0);GLES20.glVertexAttribPointer(oesPosition,2,GLES20.GL_FLOAT,false,16,oesVertices);GLES20.glEnableVertexAttribArray(oesPosition);
+            oesVertices.position(2);GLES20.glVertexAttribPointer(oesUv,2,GLES20.GL_FLOAT,false,16,oesVertices);GLES20.glEnableVertexAttribArray(oesUv);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP,0,4);
+            if(!EGL14.eglSwapBuffers(display,previewWindow)) failed=true;
+        } catch(RuntimeException error) {
+            failed=true;
+        } finally {
+            if(!EGL14.eglMakeCurrent(display,window,window,context)) failed=true;
+            if(failed) releasePreviewWindow();
+        }
     }
 
     void submit(Bitmap bitmap,long ptsUs,boolean changed) {
+        require(EGL14.eglMakeCurrent(display,window,window,context),"eglMakeCurrent(encoder)");
         GLES20.glViewport(0,0,width,height);GLES20.glUseProgram(program);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,texture);
         if(!textureReady){GLUtils.texImage2D(GLES20.GL_TEXTURE_2D,0,bitmap,0);textureReady=true;}
@@ -161,11 +267,13 @@ final class GpuEncoderSurface implements AutoCloseable {
                 if(oesProgram!=0)GLES20.glDeleteProgram(oesProgram);
             }
             EGL14.eglMakeCurrent(display,EGL14.EGL_NO_SURFACE,EGL14.EGL_NO_SURFACE,EGL14.EGL_NO_CONTEXT);
+            if(previewWindow!=EGL14.EGL_NO_SURFACE)EGL14.eglDestroySurface(display,previewWindow);
             if(window!=EGL14.EGL_NO_SURFACE)EGL14.eglDestroySurface(display,window);
             if(context!=EGL14.EGL_NO_CONTEXT)EGL14.eglDestroyContext(display,context);
             EGL14.eglReleaseThread();EGL14.eglTerminate(display);
         }
         window=EGL14.EGL_NO_SURFACE;context=EGL14.EGL_NO_CONTEXT;display=EGL14.EGL_NO_DISPLAY;texture=0;program=0;textureReady=false;
+        previewWindow=EGL14.EGL_NO_SURFACE;previewSource=null;previewSurface=null;previewWindowActive=false;previewNeedsRedraw=false;textureUpdated=false;eglConfig=null;
         if(decoderSurface!=null){decoderSurface.release();decoderSurface=null;}
         if(cameraTexture!=null){cameraTexture.release();cameraTexture=null;}
         oesTexture=0;oesProgram=0;
