@@ -1,66 +1,50 @@
 # CarWithin Android
 
-**简体中文** · [English](README.en.md) · [CarWithin 项目首页](../README.md)
+Android 手机上的 CarLife → 张雪 ZXMOTO 820 / 500RR 投屏应用。
 
-CarWithin 在同一台 Android 手机上接收系统 CarLife 画面，支持手机预览、触控回传和 Wi-Fi Direct 仪表投屏；也支持张雪（ZXMOTO）这类"手机主动连仪表热点"的 TCP 仪表。
+本目录是 Android 工程，维护目标是 820 投屏核心。完整的协议、连接和排查说明见 [张雪 820 安卓实验说明](../docs/张雪-820-安卓实验.md)；性能数据见 [v40 测试报告](../docs/性能测试-v40-20261204.md)。
 
-> 本分支（`feat/android-zxmoto-820`）在 1.0.7 基础上加入张雪 500RR／820 实验档：版本 `1.0.8-zxmoto`（4）。
+## 构建
 
-## 下载与安装
+需要 JDK 21 和 Android SDK 37。
 
-从 [GitHub Releases](https://github.com/xmz28/CarWithin/releases) 下载带有 Android APK 附件的版本，在手机上打开 APK 并按系统提示安装。最低安装目标为 Android 8.0（API 26）。同机 CarLife 还需要手机自带兼容的车联组件，首版以 OPPO Car+ 为测试环境。其他手机、系统版本和 Car+ 版本需要独立验证。
-
-## 开始使用
-
-1. 打开手机 Wi-Fi，让仪表进入其投屏或导航互联模式。
-2. 在 CarWithin 首页打开「当前输出」，选择仪表类型，扫描并连接自己的仪表。首次扫描按系统提示授予附近设备或位置权限。
-3. 回首页点「启动本机 CarLife」。进入 Car+ 后可回 CarWithin 查看界面或切换全屏。应用会向已连接的仪表发送画面，后续启动也会尝试重连上次成功连接的仪表。
-4. 无画面时，从「当前输出」先测试动态测试图。使用结束后，在首页停止 CarLife。
-
-「设置 → 画面帧率」可选 20、25 或 30 FPS，用于本机 CarLife 和九号 5 寸。实际帧率取决于手机和仪表。其他仪表沿用各自的投屏预设；张雪档的帧率、码率和分辨率以仪表握手回应为准。
-
-### 张雪 500RR／820（实验）
-
-1. 让手机加入仪表热点（500RR 为 `ZXMOTO-xxxxxx`），并让仪表进入手机互联页面。
-2. 在「当前输出」选择「张雪 500RR / 820（实验）」。默认地址取当前 Wi-Fi 的网关（26 款 500RR 实测为 `192.168.21.1`），也可在「仪表地址」手动填写 IPv4 后保存。
-3. 先点「动态测试图」确认协议与出画，再「启动本机 CarLife」并「投送 CarLife」。
-4. 停止投屏会向仪表发送停止包；断开 Wi-Fi 后约 12 秒内会提示心跳超时。
-
-协议为 Erya/ZXMOTO 的 H.264 分支：控制 TCP 11113（`45 59` JSON 帧），视频 TCP 11111（`AA BB CC` 帧），编码尺寸/帧率/码率由仪表 `OK` 应答决定。只传视频，声音仍由手机或蓝牙输出。1.0.8-zxmoto(40) 起「硬解直通（实验）」为单解码器 + GL 双路输出（仪表 + 手机预览），带自动回退，默认关闭；开启后需实车确认朝向、颜色和比例。820 尚无实车验证，详见 [张雪 820 安卓实验说明](../docs/张雪-820-安卓实验.md)。
-
-### 九号车辆配对与自动导航
-
-1. 在「连接设置 → 输出设置」选中对应的九号仪表类型，在「九号车辆配对」中点「扫描九号车辆」，按系统提示授予蓝牙权限并选择自己的车辆。
-2. 等到界面显示「车机已就绪」再短按一次 P 键。配对成功后，启动本机 CarLife 会先通过 BLE 唤醒仪表导航。
-3. 首次使用时，导航开启后请扫描并选择本车的 Wi-Fi 仪表。后续启动会自动使用已关联的仪表。若仪表已经连接，可在停止 CarLife 后点「将已连接仪表关联到此车辆」。
-4. 切回九号出行后，如果车辆密钥失效，可点「重新配对（按 P 键）」。当前版本保留一辆车的 BLE 配对记录。
-
-九号 4.3 寸在收到当前会话的有效 RTCP 心跳回应后开始发送 JPEG，已建立的会话连续 4 秒没有有效回应时结束仪表输出。
-
-## 兼容性
-
-| 设备或功能 | 验证范围 |
-|---|---|
-| OPPO PHB110，Android 16 | 已验证本机 CarLife 出画与触控 |
-| 九号 KZ110 5 寸 | 已验证 OPPO 同机 CarLife 到仪表出画 |
-| 九号 4.3 寸 | Redmi K30 5G（Android 13）已验证 BLE 配对、自动唤醒导航和 CarLife 投屏 |
-| 九号 7 寸 | 实验模式，待对应仪表验证 |
-| 台铃 4.3 寸、极核 6.2 寸 | 已接入协议预设，待 CarWithin 真机验证 |
-| 张雪 500RR 25/26 | 已接入协议（与 iOS 同族），待 Android 真机验证 |
-| 张雪 820 | 实验档，协议与分辨率均待实车确认 |
-
-实车日志和故障定位见 [九号 4.3 寸实车验证记录](九号4.3寸实车验证.md)。张雪档的`adb logcat -s CarWithin`日志以 `ZXMOTO` 前缀输出。
-
-## 从源码构建
-
-用 Android Studio 打开本目录。需要 JDK 21 和 Android SDK 37。首次构建由 Gradle Wrapper 下载对应版本和依赖。
-
-```powershell
-.\gradlew.bat testDebugUnitTest lintDebug assembleDebug
+```bash
+cd android
+GRADLE_USER_HOME=/tmp/gradle-home \
+ANDROID_USER_HOME=/tmp/android-user-home \
+JAVA_HOME=$(/usr/libexec/java_home -v 21) \
+./gradlew --no-daemon testDebugUnitTest assembleDebug
 ```
 
-Linux 或 macOS 使用 ./gradlew，参数相同。Debug APK 位于 app/build/outputs/apk/debug/。正式发行包使用发布者自己的发行签名；应用版本和构建号定义在 app/build.gradle.kts。
+Debug APK：`app/build/outputs/apk/debug/app-debug.apk`。release 包需要自行签名。
 
-Android 的「关于 → 检查更新」从仓库 Latest 读取 update.json。独立发布且不标记 Latest 的 Android 包请从 Releases 手动下载。
+## 使用
 
-代码按仓库的 [AGPL-3.0](../LICENSE) 发布。复用模块和第三方文本见 [Android 第三方声明](THIRD_PARTY_NOTICES.md)。
+1. 手机保留兼容的 Car+ / CarLife 组件（OPPO：`com.oplus.ocar`、`com.baidu.carlife.oppo`）。
+2. 仪表进入“手机互联 / 投屏”页面。
+3. 输出设置选「张雪 820（实验）」；通过 Wi-Fi Direct、仪表热点或手动 IP 连接仪表，也可扫描车机二维码导入。
+4. 先「动态测试图」确认协议，再回首页「启动本机 CarLife」。
+5. 设置 → CarLife 可切换帧率、画面铺满/保持比例，以及「硬解直通（实验）」。
+
+820 的编码尺寸/码率由仪表 `OK` 应答决定；CarLife 实际源通常为 848×480@20fps，编码目标为 1024×480。
+
+## 日志
+
+```bash
+adb shell run-as com.xmz28.carwithin cat files/carwithin.log | tail -80
+adb logcat -s CarWithin
+```
+
+关键行：`ZXMOTO 已协商`、`ZXMOTO 硬解直通已启用`、`硬解直通…回退软解`、`ZXMOTO 累计 N 帧`、`视频发送阻塞`。
+
+## 测试工具
+
+`tools/zxmoto_mock_dashboard.py` 是本地假 820 仪表（TCP 11111/11113，回 1024×480@20/2000kbps），用于无车机时校验 func 4/5/6/0、SPS/PPS、时间戳与 20fps 输出。
+
+```bash
+python3 -u tools/zxmoto_mock_dashboard.py
+```
+
+## 许可
+
+AGPL-3.0；第三方组件见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 `app/src/main/assets/licenses/`。

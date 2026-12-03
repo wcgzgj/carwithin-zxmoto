@@ -184,6 +184,11 @@ public final class CarLifeLink {
         return canvasHeight;
     }
 
+    /** CarLife VIDEO_INIT_DONE 协商出的实际帧率；0 表示尚未协商。 */
+    public int getCanvasFps() {
+        return canvasFps;
+    }
+
     public long getVideoBytes() {
         return videoBytes.get();
     }

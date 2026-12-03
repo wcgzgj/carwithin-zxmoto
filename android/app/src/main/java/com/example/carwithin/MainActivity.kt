@@ -67,8 +67,6 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.DateRange
-import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Warning
@@ -118,15 +116,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalDensity
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-
 class MainActivity : ComponentActivity() {
     private var projection by mutableStateOf<ProjectionService?>(null)
     private var wifiPermissionDenied by mutableStateOf(false)
     private var bound = false
-    private var resumed by mutableStateOf(false)
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             projection = (binder as ProjectionService.LocalBinder).service
@@ -216,24 +209,12 @@ class MainActivity : ComponentActivity() {
         setContent { CarWithinTheme { Interface() } }
     }
 
-    override fun onResume() {
-        super.onResume()
-        resumed = true
-    }
-
-    override fun onPause() {
-        resumed = false
-        super.onPause()
-    }
-
-    private enum class Page { HOME, SETTINGS, OUTPUT, ABOUT, HISTORY, DIAGNOSTICS, COFFEE, THANKS, SUPPORT_INFO, FULLSCREEN }
+    private enum class Page { HOME, SETTINGS, OUTPUT, ABOUT, DIAGNOSTICS, FULLSCREEN }
 
     @Composable
     private fun Interface() {
         var page by rememberSaveable { mutableStateOf(Page.HOME) }
         var outputParent by rememberSaveable { mutableStateOf(Page.HOME) }
-        var coffeeFromSettings by rememberSaveable { mutableStateOf(false) }
-        var supportRoot by rememberSaveable { mutableStateOf(Page.COFFEE) }
         fun showOutput(parent: Page) {
             outputParent = parent
             page = Page.OUTPUT
@@ -243,63 +224,15 @@ class MainActivity : ComponentActivity() {
             Page.OUTPUT -> if (outputParent == Page.SETTINGS) 2 else 1
             Page.SETTINGS, Page.FULLSCREEN -> 1
             Page.ABOUT, Page.DIAGNOSTICS -> 2
-            Page.COFFEE, Page.THANKS -> (if (supportRoot == Page.THANKS) 3 else 2) + if (destination == supportRoot) 0 else 1
-            Page.HISTORY -> 3
-            Page.SUPPORT_INFO -> if (supportRoot == Page.COFFEE) 3 else 5
         }
-        var automatic by remember {
-            mutableStateOf(getSharedPreferences("android_updates", MODE_PRIVATE).getBoolean("enabled", true))
-        }
-        var checking by remember { mutableStateOf(false) }
-        var result by remember { mutableStateOf<UpdateResult?>(null) }
+        var result by remember { mutableStateOf<InfoResult?>(null) }
         val service = projection
         val state = service?.state?.collectAsState()?.value ?: ProjectionState()
         val pageState = rememberSaveableStateHolder()
         val idle = service != null && !state.carLifeRunning && !state.outputRunning && !state.connecting
-        fun check(manual: Boolean) {
-            if (checking) return
-            checking = true
-            lifecycleScope.launch {
-                try {
-                    val update = AndroidUpdates.inspect()
-                    AndroidUpdates.markChecked(this@MainActivity, true)
-                    val current = projection?.state?.value
-                    val stillIdle = current != null && !current.carLifeRunning && !current.outputRunning && !current.connecting
-                    if (manual || (resumed && stillIdle && automatic && update != null &&
-                            update.build > BuildConfig.VERSION_CODE && update.minSdk <= Build.VERSION.SDK_INT)) {
-                        val title = when {
-                            update == null -> "尚无 Android 发布"
-                            update.build <= BuildConfig.VERSION_CODE -> "已是最新版本"
-                            update.minSdk > Build.VERSION.SDK_INT -> "发现更新 · 系统版本不兼容"
-                            else -> "发现 Android 更新"
-                        }
-                        result = UpdateResult(title, update?.notes.orEmpty().ifBlank {
-                            if (update == null) "公开发布后，可在这里查看版本与下载入口。" else update.release.name
-                        }, update)
-                    }
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    AndroidUpdates.markChecked(this@MainActivity, false)
-                    if (manual) result = UpdateResult("检查更新失败", failure.message ?: "请稍后重试")
-                } finally {
-                    checking = false
-                }
-            }
-        }
-        LaunchedEffect(resumed, idle, automatic, checking, page) {
-            if (resumed && idle && automatic && !checking && page == Page.HOME && AndroidUpdates.isDue(this@MainActivity)) {
-                delay(2_000)
-                check(false)
-            }
-        }
         fun back() {
             page = when (page) {
                 Page.ABOUT, Page.DIAGNOSTICS -> Page.SETTINGS
-                Page.HISTORY -> Page.ABOUT
-                Page.SUPPORT_INFO -> supportRoot
-                Page.COFFEE, Page.THANKS -> if (page != supportRoot) supportRoot
-                    else if (supportRoot == Page.THANKS) Page.ABOUT else Page.SETTINGS
                 Page.OUTPUT -> outputParent
                 else -> Page.HOME
             }
@@ -330,11 +263,7 @@ class MainActivity : ComponentActivity() {
                             Page.SETTINGS -> "设置"
                             Page.OUTPUT -> "输出设置"
                             Page.ABOUT -> "关于"
-                            Page.HISTORY -> "版本记录"
                             Page.DIAGNOSTICS -> "诊断与实验"
-                            Page.COFFEE -> "请我喝杯咖啡"
-                            Page.THANKS -> "赞赏与支持"
-                            Page.SUPPORT_INFO -> "名单说明"
                             Page.FULLSCREEN -> "CarLife"
                         }
                         Text(title, modifier = Modifier.align(Alignment.Center).padding(horizontal = 56.dp),
@@ -349,8 +278,6 @@ class MainActivity : ComponentActivity() {
                                 Modifier.align(Alignment.CenterEnd)) { page = Page.SETTINGS }
                             Page.SETTINGS -> NavigationButton(Icons.Outlined.Check, "完成",
                                 Modifier.align(Alignment.CenterEnd), primary = true, onClick = ::back)
-                            Page.COFFEE, Page.THANKS -> NavigationButton(Icons.Outlined.Info, "名单说明",
-                                Modifier.align(Alignment.CenterEnd)) { page = Page.SUPPORT_INFO }
                             else -> Unit
                         }
                     }
@@ -369,13 +296,6 @@ class MainActivity : ComponentActivity() {
                     label = "CarWithin page transition",
                 ) { visiblePage ->
                     pageState.SaveableStateProvider(visiblePage.name) {
-                        if (visiblePage == Page.COFFEE || visiblePage == Page.THANKS) {
-                            SupportContent(
-                                coffee = visiblePage == Page.COFFEE,
-                                autoOpenAlipay = page == Page.COFFEE && visiblePage == page && coffeeFromSettings,
-                            )
-                            return@SaveableStateProvider
-                        }
                         Column(
                             Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                                 .padding(horizontal = 20.dp, vertical = 18.dp),
@@ -390,7 +310,7 @@ class MainActivity : ComponentActivity() {
                                 Page.SETTINGS -> {
                                     Group("连接与输出") {
                                         Setting(Icons.AutoMirrored.Outlined.List, Orange, "使用说明") {
-                                            result = UpdateResult("使用说明",
+                                            result = InfoResult("使用说明",
                                                 "1. 打开手机 Wi-Fi，让仪表进入投屏模式。\n\n" +
                                                     "2. 在输出设置中选择车型、扫描并连接仪表。按系统提示授予附近设备或位置权限。\n\n" +
                                                     "3. 回首页启动本机 CarLife。连接后还可以用动态测试图检查仪表。")
@@ -444,7 +364,7 @@ class MainActivity : ComponentActivity() {
                                                 service?.selectHardware(!state.zxmotoHardware)
                                             }
                                         }
-                                        Text("用于本机 CarLife 与九号 5 寸。其他仪表使用各自的投屏预设。",
+                                        Text("本机 CarLife 请求帧率；张雪 820 以 CarLife 实际协商为准（通常 20fps），不会为了凑帧率重复编码。",
                                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -476,24 +396,7 @@ class MainActivity : ComponentActivity() {
                                             LockGuideDialog(dismiss = { showLockGuide = false })
                                         }
                                     }
-                                    Group("更新") {
-                                        Setting(Icons.Outlined.Refresh, Blue, "自动检查更新", trailing = {
-                                            Switch(automatic, onCheckedChange = {
-                                                automatic = it
-                                                getSharedPreferences("android_updates", MODE_PRIVATE).edit()
-                                                    .putBoolean("enabled", it).apply()
-                                            })
-                                        })
-                                    }
-                                    Group("支持") {
-                                        Setting(Icons.Outlined.FavoriteBorder, Red, "关注作者", "抖音", external = true) { open("https://v.douyin.com/x64M2NbYj0A/") }
-                                        Rule()
-                                        Setting(ImageVector.vectorResource(R.drawable.ic_support_coffee), Orange, "请我喝杯咖啡", "支付宝") {
-                                            supportRoot = Page.COFFEE
-                                            coffeeFromSettings = true
-                                            page = Page.COFFEE
-                                        }
-                                        Rule()
+                                    Group("诊断与关于") {
                                         Setting(Icons.Outlined.Build, Indigo, "诊断与实验") { page = Page.DIAGNOSTICS }
                                         Rule()
                                         Setting(Icons.Outlined.Info, Blue, "关于", BuildConfig.VERSION_NAME) { page = Page.ABOUT }
@@ -504,7 +407,7 @@ class MainActivity : ComponentActivity() {
                                         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Image(painterResource(R.drawable.carwithin_ios_icon), null,
+                                            Image(painterResource(R.drawable.carwithin_logo), null,
                                                 Modifier.size(76.dp).clip(RoundedCornerShape(16.dp)))
                                             Text("CarWithin", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
                                             Text("版本 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
@@ -516,32 +419,15 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Group {
-                                            Setting(Icons.Outlined.Share, Indigo, "GitHub 项目", external = true) { open(AndroidUpdates.REPO) }
-                                            Rule()
-                                            Setting(Icons.Outlined.Refresh, Blue, "检查更新", if (checking) "正在检查" else null,
-                                                enabled = !checking, chevron = false) { check(true) }
-                                            Rule()
-                                            Setting(Icons.Outlined.DateRange, Purple, "版本记录", chevron = false) { page = Page.HISTORY }
-                                            Rule()
-                                            Setting(Icons.Outlined.FavoriteBorder, Orange, "赞赏与支持") {
-                                                supportRoot = Page.THANKS
-                                                coffeeFromSettings = false
-                                                page = Page.THANKS
-                                            }
-                                        }
                                         Text("Copyright © 2026 xmz28", Modifier.padding(horizontal = 18.dp),
                                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         TextButton(onClick = {
                                             val text = listOf("CarNine-NOTICE.txt", "KCP-LICENSE.txt").joinToString("\n\n") { file ->
                                                 assets.open("licenses/$file").bufferedReader().use { it.readText() }
                                             }
-                                            result = UpdateResult("第三方许可", text)
+                                            result = InfoResult("第三方许可", text)
                                         }) { Text("第三方许可") }
                                     }
-                                }
-                                Page.HISTORY -> History { release ->
-                                    result = UpdateResult(release.name, release.notes.ifBlank { release.tag }, url = release.url)
                                 }
                                 Page.DIAGNOSTICS -> {
                                     Group("CarLife") {
@@ -559,8 +445,6 @@ class MainActivity : ComponentActivity() {
                                             style = MaterialTheme.typography.bodySmall) }
                                     }
                                 }
-                                Page.COFFEE, Page.THANKS -> Unit
-                                Page.SUPPORT_INFO -> SupportInfo()
                                 Page.FULLSCREEN -> Unit
                             }
                         }
@@ -575,68 +459,29 @@ class MainActivity : ComponentActivity() {
                 text = {
                     Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        detail.update?.let { Text("Android ${it.version}（${it.build}）", fontWeight = FontWeight.Bold) }
                         Text(detail.message)
                     }
                 },
                 confirmButton = {
-                    val update = detail.update
-                    when {
-                        update != null && update.build > BuildConfig.VERSION_CODE && update.minSdk <= Build.VERSION.SDK_INT ->
-                            TextButton(onClick = { result = null; open(update.download) }) { Text("下载 APK") }
-                        update != null -> TextButton(onClick = { result = null; open(update.release.url) }) { Text("发布详情") }
-                        detail.url != null -> TextButton(onClick = { result = null; open(detail.url) }) { Text("打开链接") }
-                        else -> TextButton(onClick = { result = null }) { Text("完成") }
-                    }
+                    TextButton(onClick = { result = null }) { Text("完成") }
                 },
-                dismissButton = if (detail.update != null || detail.url != null) {
-                    { TextButton(onClick = { result = null }) { Text("关闭") } }
-                } else null,
             )
         }
     }
 
-    private data class UpdateResult(
+    private data class InfoResult(
         val title: String,
         val message: String,
-        val update: AndroidUpdates.Update? = null,
-        val url: String? = null,
     )
-
-    @Composable
-    private fun History(show: (AndroidUpdates.Release) -> Unit) {
-        var items by remember { mutableStateOf<List<AndroidUpdates.Release>?>(null) }
-        var failed by remember { mutableStateOf(false) }
-        LaunchedEffect(Unit) {
-            try {
-                items = AndroidUpdates.history()
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                failed = true
-            }
-        }
-        Group {
-            when {
-                failed -> Text("加载失败，请稍后重试", Modifier.padding(16.dp))
-                items == null -> Text("正在读取 Android 发布…", Modifier.padding(16.dp))
-                items.orEmpty().isEmpty() -> Text("暂无 Android 发布记录", Modifier.padding(16.dp))
-                else -> items.orEmpty().forEachIndexed { index, release ->
-                    if (index > 0) Rule()
-                    Setting(Icons.Outlined.DateRange, Blue, release.name) { show(release) }
-                }
-            }
-            Rule()
-            Setting(Icons.Outlined.Share, Indigo, "在 GitHub 查看", external = true) { open(AndroidUpdates.REPO + "/releases") }
-        }
-    }
 
     @Composable
     private fun Home(
         service: ProjectionService, state: ProjectionState, showOutput: () -> Unit, fullScreen: () -> Unit, showLiveSurface: Boolean,
     ) {
         val colors = MaterialTheme.colorScheme
-        val carPlusAvailable = remember { packageManager.getLaunchIntentForPackage("com.oplus.ocar") != null }
+        val carPlusAvailable = remember {
+            runCatching { packageManager.getPackageInfo("com.oplus.ocar", 0) }.isSuccess
+        }
         Group {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -666,7 +511,9 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-                Text("当前输出  ${state.model.title}", style = MaterialTheme.typography.bodyMedium)
+                Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Indigo, "当前输出", state.model.title) {
+                    showOutput()
+                }
                 Button(
                     onClick = {
                         if (state.carLifeRunning) service.stopCarLife()
@@ -676,6 +523,7 @@ class MainActivity : ComponentActivity() {
                             openCarPlus(this@MainActivity, service)
                         }
                     },
+                    enabled = state.carLifeRunning || carPlusAvailable,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                     shape = RoundedCornerShape(15.dp),
                 ) {
@@ -770,6 +618,19 @@ class MainActivity : ComponentActivity() {
         var editingArea by remember(state.model) { mutableStateOf(false) }
         var editingAddress by remember(state.model) { mutableStateOf(false) }
         var editingHotspot by remember(state.model) { mutableStateOf(false) }
+        Group("投屏") {
+            Text(state.output, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
+            Rule()
+            if (state.outputRunning) {
+                Setting(ImageVector.vectorResource(R.drawable.ic_stop_screen), Red, "停止仪表投屏") { service.pauseOutput() }
+            } else {
+                Setting(Icons.Outlined.PlayArrow, Blue, "投送 CarLife", enabled = state.connected && state.carLifeRunning) {
+                    service.startOutput(false)
+                }
+                Rule()
+                Setting(ImageVector.vectorResource(R.drawable.ic_test_grid), Orange, "动态测试图", enabled = state.connected) { service.startOutput(true) }
+            }
+        }
         Group("输出设置") {
             ModelSelector(service, state)
             Rule()
@@ -791,7 +652,8 @@ class MainActivity : ComponentActivity() {
                     scanner.launch(
                         ScanOptions()
                             .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                            .setPrompt("扫描车机屏幕上的二维码")
+                            .setCaptureActivity(QrScanActivity::class.java)
+                            .setPrompt("扫描车机屏幕上的二维码（双指缩放）")
                             .setBeepEnabled(false)
                             .setOrientationLocked(false)
                     )
@@ -843,19 +705,6 @@ class MainActivity : ComponentActivity() {
             style = MaterialTheme.typography.bodySmall,
         )
         if (state.model.supportsVehicleBle) VehiclePairing(service, state)
-        Group("投屏") {
-            Text(state.output, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
-            Rule()
-            if (state.outputRunning) {
-                Setting(ImageVector.vectorResource(R.drawable.ic_stop_screen), Red, "停止仪表投屏") { service.pauseOutput() }
-            } else {
-                Setting(Icons.Outlined.PlayArrow, Blue, "投送 CarLife", enabled = state.connected && state.carLifeRunning) {
-                    service.startOutput(false)
-                }
-                Rule()
-                Setting(ImageVector.vectorResource(R.drawable.ic_test_grid), Orange, "动态测试图", enabled = state.connected) { service.startOutput(true) }
-            }
-        }
         Text(
             if (state.model.directTcp) "让仪表进入手机互联页面，点「扫描仪表」选择车机的 Wi-Fi Direct 设备；手动地址与热点仅作备用。"
             else "让仪表进入投屏模式，再扫描并选择对应设备。",

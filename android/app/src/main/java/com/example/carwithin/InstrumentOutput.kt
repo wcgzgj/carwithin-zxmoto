@@ -125,7 +125,7 @@ internal class InstrumentOutput(
     displayArea: OutputDisplayArea,
     sourceWidth: Int,
     sourceHeight: Int,
-    sourceFps: Int,
+    sourceFps: java.util.function.IntSupplier,
     hardwareInput: Boolean = false,
     onHardwareSurface: ((android.view.Surface) -> Boolean)? = null,
     onHardwareFallback: (() -> Unit)? = null,

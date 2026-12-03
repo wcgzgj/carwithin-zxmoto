@@ -51,25 +51,25 @@ public final class MirrorSession {
     private volatile ZxMotoConnection zxmoto;
     private volatile long lastSendAt;
     private volatile long readyAt;
-    private int sourceFps;
+    private final java.util.function.IntSupplier sourceFps;
     private volatile boolean hardwareInput;
     private final android.graphics.Rect hardwareRect;
     private volatile android.view.Surface previewSurface;
     private volatile GpuEncoderSurface gpuSurface;
 
     public MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,StreamProfile profile,FrameSource source,Listener listener) {
-        this(context,route,capture,repeatKey,profile,source,listener,null,null,0,0,0,false,null);
+        this(context,route,capture,repeatKey,profile,source,listener,null,null,0,0,null,false,null);
     }
     /** 直连仪表（张雪 ZXMOTO）：没有 Wi-Fi Direct 路由，自行给出发送地址与 CarLife 画布。 */
     public MirrorSession(android.content.Context context,Inet4Address remote,Network network,
-                         int sourceWidth,int sourceHeight,int sourceFps,boolean hardwareInput,
+                         int sourceWidth,int sourceHeight,java.util.function.IntSupplier sourceFps,boolean hardwareInput,
                          android.graphics.Rect hardwareRect,
                          StreamProfile profile,FrameSource source,Listener listener) {
         this(context,null,null,false,profile,source,listener,remote,network,sourceWidth,sourceHeight,sourceFps,hardwareInput,hardwareRect);
     }
     private MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,
                           StreamProfile profile,FrameSource source,Listener listener,
-                          Inet4Address remote,Network network,int sourceWidth,int sourceHeight,int sourceFps,boolean hardwareInput,
+                          Inet4Address remote,Network network,int sourceWidth,int sourceHeight,java.util.function.IntSupplier sourceFps,boolean hardwareInput,
                           android.graphics.Rect hardwareRect) {
         this.context=context.getApplicationContext();this.route=route;this.capture=capture;this.repeatKey=repeatKey;this.profile=profile;this.listener=listener;
         this.directRemote=remote;this.directNetwork=network;
@@ -361,11 +361,12 @@ public final class MirrorSession {
             // 与 500RR 参考实现一致：视频时间戳以“会话开始”为基准，而不是首帧 PTS。
             long sessionStart = SystemClock.elapsedRealtime();
             int width = negotiated.width(), height = negotiated.height();
-            // 编码帧率不超过 CarLife 源帧率，避免把同一帧重复编码浪费 CPU/码率。
+            // 编码帧率不超过 CarLife 实际协商帧率，避免把同一帧重复编码浪费 CPU/码率。
             int fps = Math.max(5, negotiated.fps());
-            if (sourceFps > 0 && sourceFps < fps) {
-                listener.log("仪表要求 " + fps + "fps，CarLife 源 " + sourceFps + "fps，按 " + sourceFps + "fps 编码");
-                fps = sourceFps;
+            int actualSourceFps = sourceFps == null ? 0 : sourceFps.getAsInt();
+            if (actualSourceFps > 0 && actualSourceFps < fps) {
+                listener.log("仪表要求 " + fps + "fps，CarLife 源 " + actualSourceFps + "fps，按 " + actualSourceFps + "fps 编码");
+                fps = actualSourceFps;
             }
             int bitrate = Math.min(8_000_000, Math.max(250_000, negotiated.bitrateKbps() * 1_000));
             StreamProfile target = new StreamProfile(width, height, fps, bitrate, 0, profile.scale(),

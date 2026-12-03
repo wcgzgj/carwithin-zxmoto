@@ -641,11 +641,22 @@ class ProjectionService : Service() {
                 base.codec(), base.jpegQuality(), base.transport())
             else -> base
         }
-        // CarLife 的张雪画布实际按 20fps 推流；用户把“画面帧率”选到 25/30 时，
-        // 不能让编码器重复编码同一帧，白白增加 CPU 和码率。
-        val sourceFps = when (model) {
-            InstrumentModel.ZXMOTO, InstrumentModel.ZXMOTO_500 -> minOf(settings.fps, 20)
-            else -> settings.fps
+        // CarLife 的实际帧率由 VIDEO_INIT_DONE 协商；投送可能早于 CarLife 握手完成，
+        // 因此等待最多 1.5 秒取实际值，取不到才回退到用户请求值，避免按 30fps 重复编码 20fps 源。
+        val requestedFps = settings.fps
+        val sourceFps = java.util.function.IntSupplier {
+            var actual = source?.link?.canvasFps ?: 0
+            val deadline = SystemClock.elapsedRealtime() + 1_500
+            while (actual <= 0 && source != null && SystemClock.elapsedRealtime() < deadline) {
+                try {
+                    Thread.sleep(50)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+                actual = source?.link?.canvasFps ?: 0
+            }
+            if (actual > 0) actual else requestedFps
         }
         var failed: String? = null
         session = InstrumentOutput(

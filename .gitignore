@@ -1,39 +1,31 @@
-# Local authentication, credentials and personal configuration
+# Local configuration, credentials and signing material
 .local/
-mfi/
-offline-mfi/
-IdentityImport/
 .env
 .env.*
 !.env.example
+local.properties
+*.jks
+*.keystore
+keystore.properties
 *.p12
-*.p8
-*.pk8
-*.p7b
-*.cer
 *.pem
 *.key
-*.x963
-*.mobileprovision
-*.provisionprofile
+
 # Build output and caches
-.build/
-.build-cache/
-.swiftpm/
 build/
 build-*/
-DerivedData/
-*.app/
-*.ipa
-*.xcarchive/
-*.dSYM/
-*.log
+.gradle/
+.kotlin/
+captures/
+.externalNativeBuild/
+.cxx/
 __pycache__/
 *.pyc
-# Xcode / macOS user state
-**/xcuserdata/
-*.xcuserstate
+
+# IDE / OS
+.idea/
+*.iml
 .DS_Store
-# Local analysis artifacts
-analysis/
-reference/
+
+# Logs and local test artifacts
+*.log
