@@ -18,6 +18,9 @@ public final class MirrorSession {
         void stats(String message);
         void finished();
         default void finished(String reason) { finished(); }
+        /** 硬解直通：把编码器输入 Surface 交给视频源；返回 false 表示不支持，回退软解。 */
+        default boolean onHardwareSurface(android.view.Surface surface) { return false; }
+        default void onHardwareFallback() {}
     }
     public interface FrameSource {
         boolean draw(Canvas canvas, Paint paint, int frame);
@@ -48,21 +51,23 @@ public final class MirrorSession {
     private volatile ZxMotoConnection zxmoto;
     private volatile long lastSendAt;
     private int sourceFps;
+    private boolean hardwareInput;
 
     public MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,StreamProfile profile,FrameSource source,Listener listener) {
-        this(context,route,capture,repeatKey,profile,source,listener,null,null,0,0,0);
+        this(context,route,capture,repeatKey,profile,source,listener,null,null,0,0,0,false);
     }
     /** 直连仪表（张雪 ZXMOTO）：没有 Wi-Fi Direct 路由，自行给出发送地址与 CarLife 画布。 */
     public MirrorSession(android.content.Context context,Inet4Address remote,Network network,
-                         int sourceWidth,int sourceHeight,int sourceFps,StreamProfile profile,FrameSource source,Listener listener) {
-        this(context,null,null,false,profile,source,listener,remote,network,sourceWidth,sourceHeight,sourceFps);
+                         int sourceWidth,int sourceHeight,int sourceFps,boolean hardwareInput,
+                         StreamProfile profile,FrameSource source,Listener listener) {
+        this(context,null,null,false,profile,source,listener,remote,network,sourceWidth,sourceHeight,sourceFps,hardwareInput);
     }
     private MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,
                           StreamProfile profile,FrameSource source,Listener listener,
-                          Inet4Address remote,Network network,int sourceWidth,int sourceHeight,int sourceFps) {
+                          Inet4Address remote,Network network,int sourceWidth,int sourceHeight,int sourceFps,boolean hardwareInput) {
         this.context=context.getApplicationContext();this.route=route;this.capture=capture;this.repeatKey=repeatKey;this.profile=profile;this.listener=listener;
         this.directRemote=remote;this.directNetwork=network;
-        this.sourceWidth=sourceWidth;this.sourceHeight=sourceHeight;this.sourceFps=sourceFps;
+        this.sourceWidth=sourceWidth;this.sourceHeight=sourceHeight;this.sourceFps=sourceFps;this.hardwareInput=hardwareInput;
         this.source=source!=null?source:(canvas,paint,frame)->{
             float scaleX=canvas.getWidth()/848f,scaleY=canvas.getHeight()/480f;
             canvas.save();canvas.scale(scaleX,scaleY);TestPattern.draw(canvas,paint,frame,profile.fps());canvas.restore();return true;
@@ -382,11 +387,24 @@ public final class MirrorSession {
                 if (name == null) throw new IllegalStateException("没有 Surface H.264 编码器");
                 codec = MediaCodec.createByCodecName(name);
                 codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-                gpu = new GpuEncoderSurface(codec.createInputSurface(), target.width(), target.height());
+                gpu = new GpuEncoderSurface(codec.createInputSurface(), target.width(), target.height(), hardwareInput);
+                if (hardwareInput) {
+                    gpu.setDecoderSize(sourceWidth, sourceHeight);
+                    android.view.Surface sink = gpu.decoderSurface();
+                    boolean accepted = sink != null && listener.onHardwareSurface(sink);
+                    if (!accepted) {
+                        listener.log("ZXMOTO 硬解直通不可用，回退软解");
+                        hardwareInput = false;
+                        listener.onHardwareFallback();
+                    } else {
+                        listener.log("ZXMOTO 硬解直通已启用");
+                    }
+                }
                 codec.start();
             } catch (Exception error) {
                 if (gpu != null) { gpu.close(); gpu = null; }
                 if (codec != null) { codec.release(); codec = null; }
+                hardwareInput = false;
                 listener.log("ZXMOTO Surface 输入不可用，回退 YUV：" + error.getMessage());
                 format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
                 name = new MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(format);
@@ -443,7 +461,10 @@ public final class MirrorSession {
                 }
                 boolean submit = FramePacing.shouldSubmit(now, nextFrame, lastSubmittedAt, fresh, target.fps());
                 if (catchUp) submit = fresh && submit;
-                if (submit) {
+                if (hardwareInput) {
+                    // 帧由解码器直接推进编码器 Surface，这里只负责把新帧画进去。
+                    gpu.pumpTexture();
+                } else if (submit) {
                     int input = source.draw(canvas, paint, frames) ? (gpu != null ? 0 : codec.dequeueInputBuffer(0)) : -1;
                     if (input >= 0) {
                         long pts = (now - began) * 1_000;

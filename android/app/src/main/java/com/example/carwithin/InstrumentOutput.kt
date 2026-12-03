@@ -126,6 +126,9 @@ internal class InstrumentOutput(
     sourceWidth: Int,
     sourceHeight: Int,
     sourceFps: Int,
+    hardwareInput: Boolean = false,
+    onHardwareSurface: ((android.view.Surface) -> Boolean)? = null,
+    onHardwareFallback: (() -> Unit)? = null,
     onStatus: (String) -> Unit,
     onLog: (String) -> Unit,
     onFinished: (String?) -> Unit,
@@ -141,6 +144,9 @@ internal class InstrumentOutput(
         override fun stats(message: String) = onStatus(message)
         override fun finished() = onFinished(null)
         override fun finished(reason: String?) = onFinished(reason)
+        override fun onHardwareSurface(surface: android.view.Surface): Boolean =
+            onHardwareSurface?.invoke(surface) ?: false
+        override fun onHardwareFallback() { onHardwareFallback?.invoke() }
     }
 
     private val session = if (profile.transport() == StreamProfile.Transport.ZXMOTO_TCP) {
@@ -148,7 +154,7 @@ internal class InstrumentOutput(
         val remote = direct ?: route?.remote()
         requireNotNull(remote) { "张雪仪表地址未就绪" }
         MirrorSession(
-            context, remote, directNetwork ?: route?.network(), sourceWidth, sourceHeight, sourceFps,
+            context, remote, directNetwork ?: route?.network(), sourceWidth, sourceHeight, sourceFps, hardwareInput,
             profile, preview?.source(profile, displayArea), listener,
         )
     } else {

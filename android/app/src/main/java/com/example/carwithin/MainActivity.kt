@@ -437,6 +437,13 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         }
+                                        if (state.model == InstrumentModel.ZXMOTO) {
+                                            Setting(ImageVector.vectorResource(R.drawable.ic_frame_speed), Green, "硬解直通（实验）",
+                                                if (state.zxmotoHardware) "已启用，重新开始投屏后生效" else "关闭（使用软解）",
+                                                enabled = idle) {
+                                                service?.selectHardware(!state.zxmotoHardware)
+                                            }
+                                        }
                                         Text("用于本机 CarLife 与九号 5 寸。其他仪表使用各自的投屏预设。",
                                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                             style = MaterialTheme.typography.bodySmall,

@@ -47,6 +47,7 @@ internal data class ProjectionState(
     val testPattern: Boolean = false,
     val fps: Int = 20,
     val zxmotoFill: Boolean = true,
+    val zxmotoHardware: Boolean = false,
     val model: InstrumentModel = InstrumentModel.NINEBOT_FIVE,
     val autoConnect: Boolean = false,
     val logs: List<String> = emptyList(),
@@ -117,6 +118,7 @@ class ProjectionService : Service() {
         mutableState.update {
             it.copy(fps = settings.getInt("fps", 20).takeIf { fps -> fps in listOf(20, 25, 30) } ?: 20,
                 zxmotoFill = settings.getBoolean("zxmoto_fill", true),
+                zxmotoHardware = settings.getBoolean("zxmoto_hardware", false),
                 model = savedModel ?: it.model,
                 autoConnect = autoConnect)
         }
@@ -392,6 +394,12 @@ class ProjectionService : Service() {
         if (source != null || output != null) return
         mutableState.update { it.copy(zxmotoFill = fill) }
         settings.edit().putBoolean("zxmoto_fill", fill).apply()
+    }
+
+    internal fun selectHardware(enabled: Boolean) {
+        if (source != null || output != null) return
+        mutableState.update { it.copy(zxmotoHardware = enabled) }
+        settings.edit().putBoolean("zxmoto_hardware", enabled).apply()
     }
 
     internal fun displayArea(model: InstrumentModel) =
@@ -897,6 +905,7 @@ class ProjectionService : Service() {
         val link = CarLifeLink(this, canvasWidth, canvasHeight, fps)
         private val surfaceDecoder = SurfaceAvcDecoder(main)
         private var instrumentDecoder: H264Decoder? = null
+        private var hardwareSink: SurfaceAvcDecoder? = null
         private var instrumentWaitingForKey = false
         private var sps: ByteArray? = null
         private var pps: ByteArray? = null
@@ -964,7 +973,11 @@ class ProjectionService : Service() {
                     dispatch { record("CarLife 已接收首个完整关键帧") }
                 }
                 surfaceDecoder.feed(bytes, key, sps, pps, lastPts, width, height)
-                feedInstrument(bytes, key)
+                hardwareSink?.let { sink ->
+                    runCatching { sink.feed(bytes, key, sps, pps, lastPts, width, height) }
+                        .onFailure { record("硬解直通解码失败，回退软解：" + it.message) }
+                }
+                if (hardwareSink == null) feedInstrument(bytes, key)
                 report()
             } catch (error: Exception) {
                 dispatch { finishSource(this, "CarLife 视频格式异常 · " + error.message) }
@@ -1014,8 +1027,36 @@ class ProjectionService : Service() {
             if (!link.isClosed) link.requestKeyframe()
         }
 
+        /** 硬解直通：把编码器输入 Surface 交给第二个硬解实例；失败返回 false 让调用方回退。 */
+        @Synchronized
+        fun attachHardwareSink(surface: Surface): Boolean {
+            if (closed || !surface.isValid) return false
+            hardwareSink?.let { return true }
+            return runCatching {
+                val sink = SurfaceAvcDecoder(main)
+                sink.attach(surface)
+                hardwareSink = sink
+                instrumentDecoder?.release()
+                instrumentDecoder = null
+                instrumentWaitingForKey = false
+                preview.clear()
+                record("ZXMOTO 硬解直通：解码器已接到编码器 Surface")
+                true
+            }.getOrElse {
+                record("ZXMOTO 硬解直通初始化失败：" + it.message)
+                false
+            }
+        }
+
         @Synchronized
         fun enableInstrument(enabled: Boolean) {
+            if (hardwareSink != null && enabled) {
+                instrumentDecoder?.release()
+                instrumentDecoder = null
+                instrumentWaitingForKey = false
+                preview.clear()
+                return
+            }
             instrumentDecoder?.release()
             instrumentDecoder = if (enabled) H264Decoder(this) else null
             instrumentWaitingForKey = enabled
@@ -1085,6 +1126,9 @@ class ProjectionService : Service() {
             surfaceDecoder.closeCodec()
             instrumentDecoder?.release()
             instrumentDecoder = null
+            val sink = hardwareSink
+            hardwareSink = null
+            runCatching { sink?.closeCodec() }
             preview.clear()
         }
     }
