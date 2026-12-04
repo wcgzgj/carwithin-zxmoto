@@ -358,11 +358,8 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                         if (state.model == InstrumentModel.ZXMOTO) {
-                                            Setting(ImageVector.vectorResource(R.drawable.ic_frame_speed), Green, "硬解直通（实验）",
-                                                if (state.zxmotoHardware) "已启用，重新开始投屏后生效" else "关闭（使用软解）",
-                                                enabled = idle) {
-                                                service?.selectHardware(!state.zxmotoHardware)
-                                            }
+                                            Setting(ImageVector.vectorResource(R.drawable.ic_frame_speed), Green, "解码路径",
+                                                "单解码硬解（失败自动回退软解）", enabled = false)
                                         }
                                         Text("本机 CarLife 请求帧率；张雪 820 以 CarLife 实际协商为准（通常 20fps），不会为了凑帧率重复编码。",
                                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),

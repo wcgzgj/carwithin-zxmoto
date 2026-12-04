@@ -47,7 +47,6 @@ internal data class ProjectionState(
     val testPattern: Boolean = false,
     val fps: Int = 20,
     val zxmotoFill: Boolean = true,
-    val zxmotoHardware: Boolean = false,
     val model: InstrumentModel = InstrumentModel.NINEBOT_FIVE,
     val autoConnect: Boolean = false,
     val logs: List<String> = emptyList(),
@@ -121,7 +120,6 @@ class ProjectionService : Service() {
         mutableState.update {
             it.copy(fps = settings.getInt("fps", 20).takeIf { fps -> fps in listOf(20, 25, 30) } ?: 20,
                 zxmotoFill = settings.getBoolean("zxmoto_fill", true),
-                zxmotoHardware = settings.getBoolean("zxmoto_hardware", false),
                 model = savedModel ?: it.model,
                 autoConnect = autoConnect)
         }
@@ -399,12 +397,6 @@ class ProjectionService : Service() {
         settings.edit().putBoolean("zxmoto_fill", fill).apply()
     }
 
-    internal fun selectHardware(enabled: Boolean) {
-        if (source != null || output != null) return
-        mutableState.update { it.copy(zxmotoHardware = enabled) }
-        settings.edit().putBoolean("zxmoto_hardware", enabled).apply()
-    }
-
     internal fun displayArea(model: InstrumentModel) =
         OutputDisplayArea.decode(settings.getString("output_area_${model.name}", null))
             .bounded(model.profile.width(), model.profile.height())
@@ -669,8 +661,8 @@ class ProjectionService : Service() {
             },
             if (model.directTcp) (if (model == InstrumentModel.ZXMOTO_500) 400 else 480) else settings.height,
             sourceFps,
-            hardwareInput = settings.zxmotoHardware && model == InstrumentModel.ZXMOTO &&
-                !testPattern && source != null,
+            // 820 单解码硬解已在实车验证；默认走硬解，初始化/运行中失败自动回退软解。
+            hardwareInput = model == InstrumentModel.ZXMOTO && !testPattern && source != null,
             onHardwareSurface = { surface -> source?.attachHardwareSink(surface) ?: false },
             onHardwareFallback = { source?.detachHardwareSink() },
             onStatus = { status ->
