@@ -37,6 +37,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -115,6 +116,7 @@ import androidx.compose.ui.graphics.Color as UiColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalDensity
 class MainActivity : ComponentActivity() {
     private var projection by mutableStateOf<ProjectionService?>(null)
@@ -205,6 +207,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // 应用固定暗色仪表盘主题，强制状态栏/导航栏使用浅色图标。
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
         DiagnosticLog.init(this)
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
@@ -226,6 +233,11 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         projection?.setActivityVisible(false)
         super.onPause()
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        projection?.requestPreviewFrame()
     }
 
     private enum class Page { HOME, SETTINGS, OUTPUT, ABOUT, DIAGNOSTICS, FULLSCREEN }
@@ -278,7 +290,7 @@ class MainActivity : ComponentActivity() {
                     Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
                         .statusBarsPadding().heightIn(min = 58.dp).padding(horizontal = 16.dp)) {
                         val title = when (page) {
-                            Page.HOME -> "CarWithin"
+                            Page.HOME -> "ZXMOTO 820"
                             Page.SETTINGS -> "设置"
                             Page.OUTPUT -> "输出设置"
                             Page.ABOUT -> "关于"
@@ -323,7 +335,14 @@ class MainActivity : ComponentActivity() {
                             when (visiblePage) {
                                 Page.HOME -> {
                                     if (service == null) Text("正在启动投屏服务…")
-                                    else Home(service, state, { showOutput(Page.HOME) }, { page = Page.FULLSCREEN }, visiblePage == page)
+                                    else Home(
+                                        service, state,
+                                        { showOutput(Page.HOME) },
+                                        { page = Page.FULLSCREEN },
+                                        { page = Page.DIAGNOSTICS },
+                                        { page = Page.SETTINGS },
+                                        visiblePage == page,
+                                    )
                                 }
                                 Page.OUTPUT -> if (service != null) Output(service, state)
                                 Page.SETTINGS -> {
@@ -425,7 +444,7 @@ class MainActivity : ComponentActivity() {
                                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Image(painterResource(R.drawable.carwithin_logo), null,
                                                 Modifier.size(76.dp).clip(RoundedCornerShape(16.dp)))
-                                            Text("CarWithin", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
+                                            Text("ZXMOTO 820", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
                                             Text("版本 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             Text("在 Android 手机上运行本机 CarLife，并把画面投送到兼容仪表。",
@@ -492,115 +511,158 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Home(
-        service: ProjectionService, state: ProjectionState, showOutput: () -> Unit, fullScreen: () -> Unit, showLiveSurface: Boolean,
+        service: ProjectionService,
+        state: ProjectionState,
+        showOutput: () -> Unit,
+        fullScreen: () -> Unit,
+        showDiagnostics: () -> Unit,
+        showSettings: () -> Unit,
+        showLiveSurface: Boolean,
     ) {
         val colors = MaterialTheme.colorScheme
         val carPlusAvailable = remember {
             runCatching { packageManager.getPackageInfo("com.oplus.ocar", 0) }.isSuccess
         }
-        Group {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null, tint = colors.primary,
-                        modifier = Modifier.size(32.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("本机 CarLife", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                        Text("版本 ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant)
-                    }
-                    if (state.carLifeRunning) TextButton(onClick = fullScreen) { Text("全屏") }
+        val running = state.carLifeRunning
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null, tint = colors.primary,
+                    modifier = Modifier.size(30.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("ZXMOTO 820", style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold, color = colors.onBackground)
+                    Text("CarLife → 手机互联投屏", style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant)
                 }
-                Text("使用手机自带的兼容车联组件运行 CarLife；启动后会同时投送到当前仪表，并在本机显示预览。",
-                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                Surface(color = colors.primaryContainer, contentColor = colors.onPrimaryContainer,
-                    shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(8.dp).background(colors.primary, CircleShape))
-                        Text(
-                            when {
-                                state.carLifeRunning -> state.source
-                                carPlusAvailable -> "准备就绪"
-                                else -> "需要兼容车联组件"
-                            },
-                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-                Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Indigo, "当前输出", state.model.title) {
-                    showOutput()
-                }
-                Button(
-                    onClick = {
-                        if (state.carLifeRunning) service.stopCarLife()
-                        else {
-                            ensureNotificationPermission()
-                            service.startCarLife(withInstrument = true, canReconnect = hasWifiPermission())
-                            openCarPlus(this@MainActivity, service)
-                        }
+                StatusPill(
+                    when {
+                        running -> "Car+ 运行中"
+                        carPlusAvailable -> "准备就绪"
+                        else -> "缺少 Car+"
                     },
-                    enabled = state.carLifeRunning || carPlusAvailable,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                    shape = RoundedCornerShape(15.dp),
-                ) {
-                    Icon(if (state.carLifeRunning) ImageVector.vectorResource(R.drawable.ic_stop_screen)
-                        else Icons.Outlined.PlayArrow, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (state.carLifeRunning) "停止 CarLife" else "启动并投送 CarLife", textAlign = TextAlign.Center)
-                }
-                if (state.model.directTcp) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            "CarLife 若停在启动页：手机预览里如有“无法播放音频”弹窗，点全屏预览中的「知道了」；或连接车机蓝牙。",
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        TextButton(onClick = { open("", android.provider.Settings.ACTION_BLUETOOTH_SETTINGS) }) {
-                            Text("蓝牙设置")
-                        }
+                    active = running || carPlusAvailable,
+                )
+            }
+            Surface(shape = RoundedCornerShape(24.dp), color = colors.surface, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Car+ 画面", style = MaterialTheme.typography.titleSmall,
+                            color = colors.onSurfaceVariant)
+                        Spacer(Modifier.weight(1f))
+                        if (running) TextButton(onClick = fullScreen) { Text("全屏") }
                     }
-                }
-                if (state.carLifeRunning && showLiveSurface) {
-                    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
                     Box(
-                        Modifier.fillMaxWidth().height(screenHeight * 0.40f)
-                            .clip(RoundedCornerShape(14.dp)).background(UiColor(0xFF080F24)),
+                        Modifier.fillMaxWidth().height(220.dp)
+                            .clip(RoundedCornerShape(18.dp)).background(UiColor(0xFF030712)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        // 高度受限时等比缩放并留黑边，避免 CarLife 画面被屏幕裁掉。
-                        BoxWithConstraints(Modifier.fillMaxSize()) {
-                            val ratio = if (state.height > 0) state.width.toFloat() / state.height else 16f / 9f
-                            val fittedWidth = min(maxWidth.value, maxHeight.value * ratio)
-                            Box(Modifier.align(Alignment.Center).size(fittedWidth.dp, (fittedWidth / ratio).dp)) {
-                                AndroidView(modifier = Modifier.fillMaxSize(), factory = { PreviewView(it, service) })
+                        if (running && showLiveSurface) {
+                            BoxWithConstraints(Modifier.fillMaxSize()) {
+                                val ratio = if (state.height > 0) state.width.toFloat() / state.height else 16f / 9f
+                                val fittedWidth = min(maxWidth.value, maxHeight.value * ratio)
+                                Box(Modifier.align(Alignment.Center).size(fittedWidth.dp, (fittedWidth / ratio).dp)) {
+                                    AndroidView(modifier = Modifier.fillMaxSize(), factory = { PreviewView(it, service) })
+                                }
+                            }
+                        } else {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null,
+                                    tint = colors.onSurfaceVariant, modifier = Modifier.size(36.dp))
+                                Text(if (running) "等待 Car+ 画面" else "启动 CarLife 后在此预览",
+                                    style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                             }
                         }
                     }
+                    Text(state.source, style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MetricChip("画布", "${state.width}×${state.height}", colors.primary, Modifier.weight(1f))
+                MetricChip("请求", "${state.fps} fps", colors.secondary, Modifier.weight(1f))
+                MetricChip("解码", "硬解", colors.tertiary, Modifier.weight(1f))
+            }
+            Button(
+                onClick = {
+                    if (running) service.stopCarLife()
+                    else {
+                        ensureNotificationPermission()
+                        service.startCarLife(withInstrument = true, canReconnect = hasWifiPermission())
+                        openCarPlus(this@MainActivity, service)
+                    }
+                },
+                enabled = running || carPlusAvailable,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (running) colors.error else colors.primary,
+                    contentColor = if (running) colors.onError else colors.onPrimary,
+                ),
+            ) {
+                Icon(if (running) ImageVector.vectorResource(R.drawable.ic_stop_screen)
+                    else Icons.Outlined.PlayArrow, null)
+                Spacer(Modifier.width(8.dp))
+                Text(if (running) "停止 CarLife" else "启动并投送 CarLife",
+                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            }
+            if (state.model.directTcp) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "CarLife 若停在启动页：预览里如有“无法播放音频”弹窗，点全屏预览中的「知道了」；或连接车机蓝牙。",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                    TextButton(onClick = { open("", android.provider.Settings.ACTION_BLUETOOTH_SETTINGS) }) {
+                        Text("蓝牙设置")
+                    }
+                }
+            }
+            Group("连接") {
+                Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Indigo, "当前输出", state.model.title) {
+                    showOutput()
+                }
+                Rule()
+                Setting(Icons.Outlined.CheckCircle, Blue, state.connection)
+                if (state.output.isNotBlank()) {
+                    Rule()
+                    Setting(Icons.Outlined.Info, Green, "状态", state.output, chevron = false)
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = showOutput, modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp)) { Text("连接设置") }
+                OutlinedButton(onClick = showDiagnostics, modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp)) { Text("诊断") }
+                OutlinedButton(onClick = showSettings, modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp)) { Text("设置") }
+            }
         }
-        Group {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null, tint = colors.tertiary)
-                    Text("摩托车仪表连接", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                }
-                Text(
-                    when {
-                        state.connecting -> "连接期间请保持仪表在投屏页面。"
-                        state.connected -> state.output
-                        else -> "让仪表进入投屏模式，再到连接设置扫描并选择仪表。"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(state.connection, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                FilledTonalButton(onClick = showOutput, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = colors.primaryContainer, contentColor = colors.primary,
-                    )) {
-                    Text("连接设置")
-                }
+    }
+
+    @Composable
+    private fun StatusPill(text: String, active: Boolean) {
+        val colors = MaterialTheme.colorScheme
+        Surface(color = if (active) colors.primaryContainer else colors.surfaceVariant,
+            shape = RoundedCornerShape(50)) {
+            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(7.dp).background(if (active) colors.primary else colors.onSurfaceVariant, CircleShape))
+                Text(text, style = MaterialTheme.typography.labelMedium,
+                    color = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant)
+            }
+        }
+    }
+
+    @Composable
+    private fun MetricChip(label: String, value: String, tint: UiColor, modifier: Modifier = Modifier) {
+        val colors = MaterialTheme.colorScheme
+        Surface(modifier = modifier, shape = RoundedCornerShape(16.dp), color = colors.surfaceVariant) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                Text(label, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = tint)
             }
         }
     }
@@ -893,8 +955,8 @@ class MainActivity : ComponentActivity() {
                     Text("建议依次完成：")
                     Text("1. 允许后台运行（忽略电池优化）；")
                     Text("2. 应用设置 → 耗电管理 → 允许后台运行/不限制；")
-                    Text("3. 系统设置 → 应用 → 自启动 → 允许 CarWithin；")
-                    Text("4. 最近任务里锁定 CarWithin 卡片。")
+                    Text("3. 系统设置 → 应用 → 自启动 → 允许 ZXMOTO 820；")
+                    Text("4. 最近任务里锁定 ZXMOTO 820 卡片。")
                 }
             },
             confirmButton = {
@@ -922,7 +984,7 @@ class MainActivity : ComponentActivity() {
             title = { Text("最近任务锁定") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("打开最近任务（底部上滑或方块键），找到 CarWithin 卡片：")
+                    Text("打开最近任务（底部上滑或方块键），找到 ZXMOTO 820 卡片：")
                     Text("· ColorOS：卡片下拉或长按，选择「锁定」；")
                     Text("· 其他系统：卡片右上角的锁图标。")
                     Text("锁定后系统「一键清理」不会清掉本应用，投屏更稳定。")
@@ -934,7 +996,7 @@ class MainActivity : ComponentActivity() {
 
     private fun shareLog(state: ProjectionState, service: ProjectionService?) {
         val text = buildString {
-            appendLine("CarWithin " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")")
+            appendLine("ZXMOTO 820 " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")")
             appendLine("设备：" + Build.MODEL + " / Android " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")")
             appendLine("当前输出：" + state.model.title)
             appendLine("连接状态：" + state.connection)
@@ -951,7 +1013,7 @@ class MainActivity : ComponentActivity() {
         }
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "CarWithin 日志")
+            putExtra(Intent.EXTRA_SUBJECT, "ZXMOTO 820 日志")
             putExtra(Intent.EXTRA_TEXT, text)
         }
         runCatching { startActivity(Intent.createChooser(send, "分享日志")) }
@@ -1100,7 +1162,10 @@ private class PreviewView(context: Context, private val service: ProjectionServi
         service.attachPreview(holder.surface)
     }
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        // 旋转/尺寸变化后重新确认预览 Surface，并请求关键帧，避免黑屏不恢复。
+        if (holder.surface.isValid) service.attachPreview(holder.surface)
+    }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         cancelTouch()

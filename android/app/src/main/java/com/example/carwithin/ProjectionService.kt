@@ -809,6 +809,11 @@ class ProjectionService : Service() {
         else session.suspendPreview()
     }
 
+    /** 旋转/折叠后请求一个新的关键帧，避免预览解码器等不到 IDR 而黑屏。 */
+    internal fun requestPreviewFrame() {
+        source?.let { session -> receiver.execute { session.requestFrame() } }
+    }
+
     private fun previewAllowed() = !previewSuspended && activityVisible
 
     internal fun detachPreview(surface: Surface) {
