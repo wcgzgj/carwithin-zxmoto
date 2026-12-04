@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -37,6 +38,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ShortNavigationBar
+import androidx.compose.material3.ShortNavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -46,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.carwithin.ui.theme.CarWithinTheme
@@ -92,7 +96,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -260,6 +267,7 @@ class MainActivity : ComponentActivity() {
         val service = projection
         val state = service?.state?.collectAsState()?.value ?: ProjectionState()
         val pageState = rememberSaveableStateHolder()
+        val shortScreen = LocalConfiguration.current.screenHeightDp < 500
         val idle = service != null && !state.carLifeRunning && !state.outputRunning && !state.connecting
         fun back() {
             page = when (page) {
@@ -287,30 +295,53 @@ class MainActivity : ComponentActivity() {
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 topBar = {
-                    Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
-                        .statusBarsPadding().heightIn(min = 58.dp).padding(horizontal = 16.dp)) {
-                        val title = when (page) {
-                            Page.HOME -> "ZXMOTO 820"
-                            Page.SETTINGS -> "设置"
-                            Page.OUTPUT -> "输出设置"
-                            Page.ABOUT -> "关于"
-                            Page.DIAGNOSTICS -> "诊断与实验"
-                            Page.FULLSCREEN -> "CarLife"
+                    if (page != Page.HOME || !shortScreen) {
+                        Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
+                            .statusBarsPadding().heightIn(min = if (shortScreen) 46.dp else 58.dp)
+                            .padding(horizontal = 16.dp)) {
+                            val title = when (page) {
+                                Page.HOME -> "投屏"
+                                Page.SETTINGS -> "设置"
+                                Page.OUTPUT -> "输出设置"
+                                Page.ABOUT -> "关于"
+                                Page.DIAGNOSTICS -> "诊断与实验"
+                                Page.FULLSCREEN -> "CarLife"
+                            }
+                            Text(title, modifier = Modifier.align(Alignment.Center).padding(horizontal = 56.dp),
+                                textAlign = TextAlign.Center,
+                                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            if (page != Page.HOME && page != Page.SETTINGS) {
+                                NavigationButton(Icons.AutoMirrored.Outlined.ArrowBack, "返回",
+                                    Modifier.align(Alignment.CenterStart), onClick = ::back)
+                            }
+                            when (page) {
+                                Page.SETTINGS -> NavigationButton(Icons.Outlined.Check, "完成",
+                                    Modifier.align(Alignment.CenterEnd), primary = true, onClick = ::back)
+                                else -> Unit
+                            }
                         }
-                        Text(title, modifier = Modifier.align(Alignment.Center).padding(horizontal = 56.dp),
-                            textAlign = TextAlign.Center,
-                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        if (page != Page.HOME && page != Page.SETTINGS) {
-                            NavigationButton(Icons.AutoMirrored.Outlined.ArrowBack, "返回",
-                                Modifier.align(Alignment.CenterStart), onClick = ::back)
-                        }
-                        when (page) {
-                            Page.HOME -> NavigationButton(Icons.Outlined.Settings, "设置",
-                                Modifier.align(Alignment.CenterEnd)) { page = Page.SETTINGS }
-                            Page.SETTINGS -> NavigationButton(Icons.Outlined.Check, "完成",
-                                Modifier.align(Alignment.CenterEnd), primary = true, onClick = ::back)
-                            else -> Unit
-                        }
+                    }
+                },
+                bottomBar = {
+                    ShortNavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                        ShortNavigationBarItem(
+                            selected = page == Page.HOME,
+                            onClick = { page = Page.HOME },
+                            icon = { Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null) },
+                            label = { Text("投屏") },
+                        )
+                        ShortNavigationBarItem(
+                            selected = page == Page.OUTPUT,
+                            onClick = { showOutput(Page.HOME) },
+                            icon = { Icon(ImageVector.vectorResource(R.drawable.ic_wifi), null) },
+                            label = { Text("连接") },
+                        )
+                        ShortNavigationBarItem(
+                            selected = page == Page.SETTINGS || page == Page.DIAGNOSTICS || page == Page.ABOUT,
+                            onClick = { page = Page.SETTINGS },
+                            icon = { Icon(Icons.Outlined.Settings, null) },
+                            label = { Text("设置") },
+                        )
                     }
                 },
             ) { padding ->
@@ -327,23 +358,28 @@ class MainActivity : ComponentActivity() {
                     label = "CarWithin page transition",
                 ) { visiblePage ->
                     pageState.SaveableStateProvider(visiblePage.name) {
+                        if (visiblePage == Page.HOME) {
+                            if (service == null) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("正在启动投屏服务…")
+                                }
+                            } else {
+                                Home(
+                                    service, state,
+                                    { showOutput(Page.HOME) },
+                                    { page = Page.FULLSCREEN },
+                                    visiblePage == page,
+                                    Modifier.fillMaxSize(),
+                                )
+                            }
+                        } else {
                         Column(
                             Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                                 .padding(horizontal = 20.dp, vertical = 18.dp),
                             verticalArrangement = Arrangement.spacedBy(22.dp),
                         ) {
                             when (visiblePage) {
-                                Page.HOME -> {
-                                    if (service == null) Text("正在启动投屏服务…")
-                                    else Home(
-                                        service, state,
-                                        { showOutput(Page.HOME) },
-                                        { page = Page.FULLSCREEN },
-                                        { page = Page.DIAGNOSTICS },
-                                        { page = Page.SETTINGS },
-                                        visiblePage == page,
-                                    )
-                                }
+                                Page.HOME -> Unit
                                 Page.OUTPUT -> if (service != null) Output(service, state)
                                 Page.SETTINGS -> {
                                     Group("连接与输出") {
@@ -483,6 +519,7 @@ class MainActivity : ComponentActivity() {
                                 Page.FULLSCREEN -> Unit
                             }
                         }
+                        }
                     }
                 }
             }
@@ -515,128 +552,263 @@ class MainActivity : ComponentActivity() {
         state: ProjectionState,
         showOutput: () -> Unit,
         fullScreen: () -> Unit,
-        showDiagnostics: () -> Unit,
-        showSettings: () -> Unit,
         showLiveSurface: Boolean,
+        modifier: Modifier = Modifier,
     ) {
         val colors = MaterialTheme.colorScheme
         val carPlusAvailable = remember {
             runCatching { packageManager.getPackageInfo("com.oplus.ocar", 0) }.isSuccess
         }
         val running = state.carLifeRunning
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null, tint = colors.primary,
-                    modifier = Modifier.size(30.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("ZXMOTO 820", style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold, color = colors.onBackground)
-                    Text("CarLife → 手机互联投屏", style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant)
-                }
-                StatusPill(
-                    when {
-                        running -> "Car+ 运行中"
-                        carPlusAvailable -> "准备就绪"
-                        else -> "缺少 Car+"
-                    },
-                    active = running || carPlusAvailable,
-                )
+        val startOrStop = {
+            if (running) service.stopCarLife()
+            else {
+                ensureNotificationPermission()
+                service.startCarLife(withInstrument = true, canReconnect = hasWifiPermission())
+                openCarPlus(this@MainActivity, service)
             }
-            Surface(shape = RoundedCornerShape(24.dp), color = colors.surface, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Car+ 画面", style = MaterialTheme.typography.titleSmall,
-                            color = colors.onSurfaceVariant)
-                        Spacer(Modifier.weight(1f))
-                        if (running) TextButton(onClick = fullScreen) { Text("全屏") }
-                    }
-                    Box(
-                        Modifier.fillMaxWidth().height(220.dp)
-                            .clip(RoundedCornerShape(18.dp)).background(UiColor(0xFF030712)),
-                        contentAlignment = Alignment.Center,
+        }
+        BoxWithConstraints(modifier.fillMaxSize()) {
+            val compactWidth = maxWidth < 420.dp
+            // 折叠外屏横屏 / 小屏横屏：高度是瓶颈，预览放左、操作放右，首屏即可完成主要操作。
+            val shortLandscape = maxHeight < 520.dp && maxWidth > maxHeight
+            if (shortLandscape) {
+                Row(
+                    Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    PreviewCard(
+                        service, state, running, showLiveSurface, fullScreen,
+                        height = null, compact = true,
+                        modifier = Modifier.weight(1.25f).fillMaxHeight(),
+                    )
+                    Column(
+                        Modifier.weight(0.9f).fillMaxHeight().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (running && showLiveSurface) {
-                            BoxWithConstraints(Modifier.fillMaxSize()) {
-                                val ratio = if (state.height > 0) state.width.toFloat() / state.height else 16f / 9f
-                                val fittedWidth = min(maxWidth.value, maxHeight.value * ratio)
-                                Box(Modifier.align(Alignment.Center).size(fittedWidth.dp, (fittedWidth / ratio).dp)) {
-                                    AndroidView(modifier = Modifier.fillMaxSize(), factory = { PreviewView(it, service) })
-                                }
-                            }
-                        } else {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null,
-                                    tint = colors.onSurfaceVariant, modifier = Modifier.size(36.dp))
-                                Text(if (running) "等待 Car+ 画面" else "启动 CarLife 后在此预览",
-                                    style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                        CompactHeader(running, carPlusAvailable)
+                        Text(
+                            "${state.width}×${state.height} · ${state.fps} FPS · H.264",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                        PrimaryAction(running, carPlusAvailable, compact = true, onClick = startOrStop)
+                        OutputCard(state, showOutput, compact = true)
+                    }
+                }
+            } else {
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                        .background(Brush.verticalGradient(listOf(UiColor(0xFF081426), colors.background)))
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (compactWidth) 12.dp else 16.dp),
+                ) {
+                    HomeHeader(running, carPlusAvailable, compactWidth)
+                    PreviewCard(
+                        service, state, running, showLiveSurface, fullScreen,
+                        height = if (compactWidth) 160.dp else 220.dp, compact = compactWidth,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    MetricsCard(state)
+                    PrimaryAction(running, carPlusAvailable, compact = false, onClick = startOrStop)
+                    OutputCard(state, showOutput, compact = false)
+                    if (state.model.directTcp) BluetoothHint()
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun HomeHeader(running: Boolean, carPlusAvailable: Boolean, compact: Boolean) {
+        val colors = MaterialTheme.colorScheme
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null, tint = colors.primary,
+                modifier = Modifier.size(if (compact) 24.dp else 28.dp))
+            Column(Modifier.weight(1f)) {
+                Text("ZXMOTO 820",
+                    style = if (compact) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.SemiBold, color = colors.onBackground)
+                Text("CarLife · 手机互联投屏", style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant)
+            }
+            StatusPill(
+                when {
+                    running -> "Car+ 运行中"
+                    carPlusAvailable -> "准备就绪"
+                    else -> "缺少 Car+"
+                },
+                active = running || carPlusAvailable,
+            )
+        }
+    }
+
+    @Composable
+    private fun CompactHeader(running: Boolean, carPlusAvailable: Boolean) {
+        val colors = MaterialTheme.colorScheme
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text("ZXMOTO 820", style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold, color = colors.onBackground)
+                Text(if (running) "Car+ 正在投送" else "CarLife · 手机互联投屏",
+                    style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+            }
+            StatusPill(
+                when {
+                    running -> "运行中"
+                    carPlusAvailable -> "就绪"
+                    else -> "缺少 Car+"
+                },
+                active = running || carPlusAvailable,
+            )
+        }
+    }
+
+    @Composable
+    private fun PreviewCard(
+        service: ProjectionService,
+        state: ProjectionState,
+        running: Boolean,
+        showLiveSurface: Boolean,
+        fullScreen: () -> Unit,
+        height: Dp?,
+        compact: Boolean,
+        modifier: Modifier = Modifier,
+    ) {
+        val colors = MaterialTheme.colorScheme
+        Surface(
+            shape = RoundedCornerShape(if (compact) 20.dp else 28.dp),
+            color = colors.surface,
+            border = BorderStroke(1.dp, colors.outlineVariant),
+            modifier = modifier,
+        ) {
+            Column(Modifier.padding(if (compact) 8.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(7.dp).background(if (running) colors.primary else colors.onSurfaceVariant, CircleShape))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (running) "Car+ 画面" else "Car+ 未连接",
+                        style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                    Spacer(Modifier.weight(1f))
+                    if (running) TextButton(
+                        onClick = fullScreen,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    ) { Text("全屏", style = MaterialTheme.typography.labelMedium) }
+                }
+                Box(
+                    Modifier.fillMaxWidth()
+                        .then(if (height != null) Modifier.height(height) else Modifier.weight(1f))
+                        .clip(RoundedCornerShape(if (compact) 14.dp else 20.dp))
+                        .background(UiColor(0xFF030712)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (running && showLiveSurface) {
+                        BoxWithConstraints(Modifier.fillMaxSize()) {
+                            val ratio = if (state.height > 0) state.width.toFloat() / state.height else 16f / 9f
+                            val fittedWidth = min(maxWidth.value, maxHeight.value * ratio)
+                            Box(Modifier.align(Alignment.Center).size(fittedWidth.dp, (fittedWidth / ratio).dp)) {
+                                AndroidView(modifier = Modifier.fillMaxSize(), factory = { PreviewView(it, service) })
                             }
                         }
+                    } else {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null,
+                                tint = colors.onSurfaceVariant, modifier = Modifier.size(if (compact) 26.dp else 32.dp))
+                            Text(if (running) "等待 Car+ 画面" else "启动后在此预览",
+                                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                        }
                     }
-                    Text(state.source, style = MaterialTheme.typography.bodySmall,
+                }
+                if (!compact && height != null) {
+                    Text(state.source, style = MaterialTheme.typography.labelSmall,
                         color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricChip("画布", "${state.width}×${state.height}", colors.primary, Modifier.weight(1f))
-                MetricChip("请求", "${state.fps} fps", colors.secondary, Modifier.weight(1f))
-                MetricChip("解码", "硬解", colors.tertiary, Modifier.weight(1f))
+        }
+    }
+
+    @Composable
+    private fun MetricsCard(state: ProjectionState) {
+        val colors = MaterialTheme.colorScheme
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = colors.surface,
+            border = BorderStroke(1.dp, colors.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Metric("画布", "${state.width}×${state.height}", Modifier.weight(1f))
+                MetricDivider()
+                Metric("帧率", "${state.fps} FPS", Modifier.weight(1f))
+                MetricDivider()
+                Metric("编码", "H.264", Modifier.weight(1f))
             }
-            Button(
-                onClick = {
-                    if (running) service.stopCarLife()
-                    else {
-                        ensureNotificationPermission()
-                        service.startCarLife(withInstrument = true, canReconnect = hasWifiPermission())
-                        openCarPlus(this@MainActivity, service)
-                    }
-                },
-                enabled = running || carPlusAvailable,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                shape = RoundedCornerShape(18.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (running) colors.error else colors.primary,
-                    contentColor = if (running) colors.onError else colors.onPrimary,
-                ),
-            ) {
-                Icon(if (running) ImageVector.vectorResource(R.drawable.ic_stop_screen)
-                    else Icons.Outlined.PlayArrow, null)
-                Spacer(Modifier.width(8.dp))
-                Text(if (running) "停止 CarLife" else "启动并投送 CarLife",
-                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            }
-            if (state.model.directTcp) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        "CarLife 若停在启动页：预览里如有“无法播放音频”弹窗，点全屏预览中的「知道了」；或连接车机蓝牙。",
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                    TextButton(onClick = { open("", android.provider.Settings.ACTION_BLUETOOTH_SETTINGS) }) {
-                        Text("蓝牙设置")
-                    }
+        }
+    }
+
+    @Composable
+    private fun PrimaryAction(running: Boolean, carPlusAvailable: Boolean, compact: Boolean, onClick: () -> Unit) {
+        val colors = MaterialTheme.colorScheme
+        Button(
+            onClick = onClick,
+            enabled = running || carPlusAvailable,
+            modifier = Modifier.fillMaxWidth().heightIn(min = if (compact) 48.dp else 56.dp),
+            shape = RoundedCornerShape(if (compact) 14.dp else 18.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (running) colors.error else colors.primary,
+                contentColor = if (running) colors.onError else colors.onPrimary,
+            ),
+        ) {
+            Icon(if (running) ImageVector.vectorResource(R.drawable.ic_stop_screen)
+                else Icons.Outlined.PlayArrow, null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(if (running) "停止 CarLife" else "启动并投送 CarLife",
+                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        }
+    }
+
+    @Composable
+    private fun OutputCard(state: ProjectionState, showOutput: () -> Unit, compact: Boolean) {
+        val colors = MaterialTheme.colorScheme
+        Surface(
+            shape = RoundedCornerShape(if (compact) 14.dp else 18.dp),
+            color = colors.surface,
+            border = BorderStroke(1.dp, colors.outlineVariant),
+            modifier = Modifier.fillMaxWidth().clickable { showOutput() },
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = if (compact) 8.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("当前输出", style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant)
+                    Spacer(Modifier.weight(1f))
+                    Text(state.model.title, style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurface)
+                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null,
+                        tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
+                Text(state.connection, style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant, maxLines = if (compact) 1 else 2,
+                    overflow = TextOverflow.Ellipsis)
+                if (!compact && state.output.isNotBlank()) Text(state.output,
+                    style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            Group("连接") {
-                Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Indigo, "当前输出", state.model.title) {
-                    showOutput()
-                }
-                Rule()
-                Setting(Icons.Outlined.CheckCircle, Blue, state.connection)
-                if (state.output.isNotBlank()) {
-                    Rule()
-                    Setting(Icons.Outlined.Info, Green, "状态", state.output, chevron = false)
-                }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = showOutput, modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp)) { Text("连接设置") }
-                OutlinedButton(onClick = showDiagnostics, modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp)) { Text("诊断") }
-                OutlinedButton(onClick = showSettings, modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp)) { Text("设置") }
+        }
+    }
+
+    @Composable
+    private fun BluetoothHint() {
+        val colors = MaterialTheme.colorScheme
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text("Car+ 停在启动页时，可在全屏预览里点掉弹窗；或连接车机蓝牙。",
+                modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant)
+            TextButton(onClick = { open("", android.provider.Settings.ACTION_BLUETOOTH_SETTINGS) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                Text("蓝牙设置", style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -649,22 +821,26 @@ class MainActivity : ComponentActivity() {
             Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(7.dp).background(if (active) colors.primary else colors.onSurfaceVariant, CircleShape))
-                Text(text, style = MaterialTheme.typography.labelMedium,
+                Box(Modifier.size(6.dp).background(if (active) colors.primary else colors.onSurfaceVariant, CircleShape))
+                Text(text, style = MaterialTheme.typography.labelSmall,
                     color = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant)
             }
         }
     }
 
     @Composable
-    private fun MetricChip(label: String, value: String, tint: UiColor, modifier: Modifier = Modifier) {
+    private fun Metric(label: String, value: String, modifier: Modifier = Modifier) {
         val colors = MaterialTheme.colorScheme
-        Surface(modifier = modifier, shape = RoundedCornerShape(16.dp), color = colors.surfaceVariant) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Text(label, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = tint)
-            }
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+            Text(value, style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold, color = colors.onSurface)
         }
+    }
+
+    @Composable
+    private fun MetricDivider() {
+        Box(Modifier.width(1.dp).height(26.dp).background(MaterialTheme.colorScheme.outlineVariant))
     }
 
     @Composable
@@ -1092,10 +1268,14 @@ internal fun Group(
     titleStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.titleSmall,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        if (title != null) Text(title, Modifier.padding(horizontal = 18.dp),
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (title != null) Text(title, Modifier.padding(horizontal = 4.dp),
             style = titleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Surface(shape = RoundedCornerShape(25.dp), color = MaterialTheme.colorScheme.surface) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
             Column(Modifier.fillMaxWidth(), content = content)
         }
     }
@@ -1115,13 +1295,16 @@ private fun Setting(
     val colors = MaterialTheme.colorScheme
     val detailBelow = LocalDensity.current.fontScale >= 1.3f
     BoxWithConstraints(Modifier.fillMaxWidth().then(action).heightIn(min = 56.dp)
-        .padding(horizontal = 18.dp, vertical = 10.dp)) {
-        val inlineDetail = !detailBelow && maxWidth >= 255.dp
+        .padding(horizontal = 16.dp, vertical = 10.dp)) {
+        // 窄窗口（折叠外屏）把详情放到第二行，避免标签被挤压/截断。
+        val inlineDetail = !detailBelow && maxWidth >= 340.dp
         val detailWidth = maxWidth * 0.42f
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(29.dp).background(if (enabled) accent else colors.surfaceVariant, RoundedCornerShape(7.dp)),
-                contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = null, tint = if (enabled) UiColor.White else colors.onSurfaceVariant,
+            Box(Modifier.size(30.dp).background(
+                if (enabled) accent.copy(alpha = 0.16f) else colors.surfaceVariant,
+                RoundedCornerShape(9.dp),
+            ), contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = null, tint = if (enabled) accent else colors.onSurfaceVariant,
                     modifier = Modifier.size(18.dp))
             }
             Column(Modifier.weight(1f)) {

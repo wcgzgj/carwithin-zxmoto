@@ -1,9 +1,12 @@
 package com.example.carwithin.ui.theme
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 
 /** 暗色仪表盘主题：低亮度、高对比，适合骑行/车载环境。 */
 private val Instrument = darkColorScheme(
@@ -29,11 +32,20 @@ private val Instrument = darkColorScheme(
     onError = Color(0xFF2A0000),
 )
 
+private val AppShapes = Shapes(
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(30.dp),
+)
+
 @Composable
 fun CarWithinTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = Instrument,
         typography = Typography,
+        shapes = AppShapes,
         content = content,
     )
 }
