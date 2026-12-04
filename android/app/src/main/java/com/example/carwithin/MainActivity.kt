@@ -164,6 +164,15 @@ class MainActivity : ComponentActivity() {
             return@registerForActivityResult
         }
         projection?.importInstrumentQr(qr)
+        val summary = listOfNotNull(
+            qr.ssid?.let { "热点 $it" },
+            qr.address?.let { "地址 $it" },
+        ).joinToString("，")
+        android.widget.Toast.makeText(
+            this,
+            if (summary.isEmpty()) "已导入车机二维码" else "已导入：$summary",
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
     }
     private var pendingVehicleScan = false
     private var pendingVehiclePair: NinebotVehicle? = null
@@ -207,6 +216,16 @@ class MainActivity : ComponentActivity() {
         }
         bound = bindService(Intent(this, ProjectionService::class.java), connection, Context.BIND_AUTO_CREATE)
         setContent { CarWithinTheme { Interface() } }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        projection?.setActivityVisible(true)
+    }
+
+    override fun onPause() {
+        projection?.setActivityVisible(false)
+        super.onPause()
     }
 
     private enum class Page { HOME, SETTINGS, OUTPUT, ABOUT, DIAGNOSTICS, FULLSCREEN }
@@ -313,7 +332,7 @@ class MainActivity : ComponentActivity() {
                                             result = InfoResult("使用说明",
                                                 "1. 打开手机 Wi-Fi，让仪表进入投屏模式。\n\n" +
                                                     "2. 在输出设置中选择车型、扫描并连接仪表。按系统提示授予附近设备或位置权限。\n\n" +
-                                                    "3. 回首页启动本机 CarLife。连接后还可以用动态测试图检查仪表。")
+                                                    "3. 回首页启动并投送 CarLife。连接后还可以用动态测试图检查仪表。")
                                         }
                                         Rule()
                                         Setting(ImageVector.vectorResource(R.drawable.ic_wifi), Blue, "Wi-Fi 与网络") {
@@ -491,7 +510,7 @@ class MainActivity : ComponentActivity() {
                     }
                     if (state.carLifeRunning) TextButton(onClick = fullScreen) { Text("全屏") }
                 }
-                Text("使用手机自带的兼容车联组件运行 CarLife，并在本机查看画面。",
+                Text("使用手机自带的兼容车联组件运行 CarLife；启动后会同时投送到当前仪表，并在本机显示预览。",
                     color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 Surface(color = colors.primaryContainer, contentColor = colors.onPrimaryContainer,
                     shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
@@ -527,7 +546,7 @@ class MainActivity : ComponentActivity() {
                     Icon(if (state.carLifeRunning) ImageVector.vectorResource(R.drawable.ic_stop_screen)
                         else Icons.Outlined.PlayArrow, null)
                     Spacer(Modifier.width(8.dp))
-                    Text(if (state.carLifeRunning) "停止 CarLife" else "启动本机 CarLife", textAlign = TextAlign.Center)
+                    Text(if (state.carLifeRunning) "停止 CarLife" else "启动并投送 CarLife", textAlign = TextAlign.Center)
                 }
                 if (state.model.directTcp) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {

@@ -10,6 +10,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.drawable.Icon
 import android.os.PowerManager
 import android.Manifest
 import android.content.pm.PackageManager
@@ -66,6 +69,7 @@ class ProjectionService : Service() {
     private val wifiJoiner by lazy { WifiJoiner(this) }
     private var previewSurface: Surface? = null
     private var previewSuspended = false
+    private var activityVisible = true
     private lateinit var p2p: P2pController
     internal lateinit var vehicleBle: NinebotVehicleBle
         private set
@@ -104,7 +108,7 @@ class ProjectionService : Service() {
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     previewSuspended = false
-                    source?.resumePreview(previewSurface)
+                    if (activityVisible) source?.resumePreview(previewSurface)
                 }
             }
         }
@@ -115,6 +119,15 @@ class ProjectionService : Service() {
         super.onCreate()
 
         DiagnosticLog.init(this)
+        val notifications = getSystemService(NotificationManager::class.java)
+        notifications.createNotificationChannel(NotificationChannel(CHANNEL, "投屏会话", NotificationManager.IMPORTANCE_LOW))
+        notifications.createNotificationChannel(
+            NotificationChannel(ALERT_CHANNEL, "连接提醒", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                setSound(null, null)
+                enableVibration(false)
+            },
+        )
+        ensureLiveShortcut()
         val savedModel = InstrumentModel.entries.find { it.name == settings.getString("model", null) }
         autoConnect = settings.getBoolean("auto_connect", false)
         mutableState.update {
@@ -171,14 +184,6 @@ class ProjectionService : Service() {
             keepRunning()
             scheduleAutoWatch()
         }
-        val notifications = getSystemService(NotificationManager::class.java)
-        notifications.createNotificationChannel(NotificationChannel(CHANNEL, "投屏会话", NotificationManager.IMPORTANCE_LOW))
-        notifications.createNotificationChannel(
-            NotificationChannel(ALERT_CHANNEL, "连接提醒", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                setSound(null, null)
-                enableVibration(false)
-            },
-        )
         val screenFilter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
@@ -667,7 +672,10 @@ class ProjectionService : Service() {
             onHardwareFallback = { source?.detachHardwareSink() },
             onStatus = { status ->
                 main.post {
-                    if (output === session) mutableState.update { it.copy(output = status) }
+                    if (output === session) {
+                        mutableState.update { it.copy(output = status) }
+                        refreshNotification()
+                    }
                 }
             },
             onLog = { message ->
@@ -793,6 +801,16 @@ class ProjectionService : Service() {
         }
     }
 
+    /** App 不可见时暂停预览解码/绘制，仪表输出继续；回到前台再恢复。 */
+    internal fun setActivityVisible(visible: Boolean) {
+        activityVisible = visible
+        val session = source ?: return
+        if (visible && previewAllowed()) session.resumePreview(previewSurface)
+        else session.suspendPreview()
+    }
+
+    private fun previewAllowed() = !previewSuspended && activityVisible
+
     internal fun detachPreview(surface: Surface) {
         if (previewSurface !== surface) return
         previewSurface = null
@@ -824,14 +842,38 @@ class ProjectionService : Service() {
         val stop = PendingIntent.getService(
             this, 0, Intent(this, ProjectionService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE,
         )
-        return Notification.Builder(this, CHANNEL)
+        val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_slideshow)
-            .setContentTitle("CarWithin")
+            .setContentTitle("ZXMOTO 投屏")
             .setContentText(text)
             .setContentIntent(openIntent())
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setCategory(Notification.CATEGORY_SERVICE)
             .addAction(Notification.Action.Builder(null, "停止", stop).build())
-            .build()
+        if (android.os.Build.VERSION.SDK_INT >= 36) {
+            // Android 16 Live Updates：ColorOS 等系统可把 promoted ongoing 通知展示为实时/流体云卡片。
+            val style = Notification.ProgressStyle()
+                .setProgressIndeterminate(true)
+                .setStyledByProgress(false)
+            builder.setStyle(style)
+            builder.setRequestPromotedOngoing(true)
+            builder.setShortcutId(LIVE_SHORTCUT_ID)
+        }
+        return builder.build()
+    }
+
+    private fun ensureLiveShortcut() {
+        runCatching {
+            val builder = ShortcutInfo.Builder(this, LIVE_SHORTCUT_ID)
+                .setShortLabel("投屏")
+                .setLongLabel("张雪 820 投屏")
+                .setIcon(Icon.createWithResource(this, R.drawable.ic_output_screen))
+                .setIntent(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN))
+            if (android.os.Build.VERSION.SDK_INT >= 30) builder.setLongLived(true)
+            getSystemService(ShortcutManager::class.java)?.setDynamicShortcuts(listOf(builder.build()))
+        }
     }
 
     private fun keepRunning() {
@@ -861,7 +903,7 @@ class ProjectionService : Service() {
         if (!foreground) return
         val s = state.value
         val text = when {
-            s.outputRunning -> "正在投屏 · " + s.model.title
+            s.outputRunning -> s.output.ifBlank { "正在投屏 · " + s.model.title }
             s.carLifeRunning -> "CarLife 运行中，等待仪表"
             s.connecting -> "正在连接仪表…"
             autoConnect -> "自动连接已开启，等待仪表"
@@ -1046,13 +1088,13 @@ class ProjectionService : Service() {
         fun attach(surface: Surface?) {
             if (closed) return
             if (hardwareSink != null) {
-                // 单解码器：预览 Surface 交给 MirrorSession 的 GL 渲染器；锁屏期间保持关闭。
+                // 单解码器：预览 Surface 交给 MirrorSession 的 GL 渲染器；锁屏/后台保持关闭。
                 this@ProjectionService.output?.setPreviewSurface(
-                    if (this@ProjectionService.previewSuspended) null else surface
+                    if (this@ProjectionService.previewAllowed()) surface else null
                 )
                 surfaceDecoder.attach(null)
             } else {
-                surfaceDecoder.attach(surface)
+                surfaceDecoder.attach(if (this@ProjectionService.previewAllowed()) surface else null)
             }
         }
 
@@ -1096,7 +1138,7 @@ class ProjectionService : Service() {
                 // 停掉预览的第二路 MediaCodec；预览改由 GL 同一纹理输出。
                 surfaceDecoder.attach(null)
                 this@ProjectionService.output?.setPreviewSurface(
-                    if (this@ProjectionService.previewSuspended) null else this@ProjectionService.previewSurface
+                    if (this@ProjectionService.previewAllowed()) this@ProjectionService.previewSurface else null
                 )
                 preview.clear()
                 record("ZXMOTO 硬解直通：解码器已接到编码器 Surface（单解码 + GL 预览）")
@@ -1178,7 +1220,7 @@ class ProjectionService : Service() {
                     attachPreviewSoon(attempt + 1)
                     return@postDelayed
                 }
-                attach(if (this@ProjectionService.previewSuspended) null else this@ProjectionService.previewSurface)
+                attach(this@ProjectionService.previewSurface)
             }, 300)
         }
 
@@ -1253,6 +1295,7 @@ class ProjectionService : Service() {
     companion object {
         private const val CHANNEL = "projection"
         private const val ALERT_CHANNEL = "projection_alerts"
+        private const val LIVE_SHORTCUT_ID = "zxmoto-cast"
         private const val STOP = "com.example.carwithin.STOP_PROJECTION"
         private const val AUTO_WATCH_MS = 20_000L
         private const val AUTO_STOP_MS = 180_000L

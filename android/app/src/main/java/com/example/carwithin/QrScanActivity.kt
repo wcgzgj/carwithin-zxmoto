@@ -1,6 +1,10 @@
 package com.example.carwithin
 
+import android.graphics.Color
+import android.util.Log
 import android.view.ScaleGestureDetector
+import android.view.View
+import android.widget.FrameLayout
 import com.journeyapps.barcodescanner.CameraPreview
 import com.journeyapps.barcodescanner.CaptureActivity
 import com.journeyapps.barcodescanner.DecoratedBarcodeView
@@ -20,20 +24,36 @@ class QrScanActivity : CaptureActivity() {
         scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
                 zoom = (zoom * detector.scaleFactor).coerceIn(1f, MAX_ZOOM)
+                Log.d("QrScan", "onScale factor=${detector.scaleFactor} zoom=$zoom")
                 applyZoom()
                 return true
             }
         })
-        // 预览和取景框都不消费触摸，根布局可以拿到完整的双指事件。
-        content.setOnTouchListener { _, event ->
-            scaleDetector.onTouchEvent(event)
-            false
+        // 相机预览/取景框可能消费触摸；在上面盖一层透明手势层，保证双指事件一定到达。
+        val gestureLayer = View(this).apply {
+            isClickable = true
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = "双指缩放"
+            setOnTouchListener { _, event ->
+                Log.d("QrScan", "gesture action=${event.actionMasked} pointers=${event.pointerCount}")
+                scaleDetector.onTouchEvent(event)
+                true
+            }
         }
+        content.addView(
+            gestureLayer,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+        )
         content.barcodeView.addStateListener(object : CameraPreview.StateListener {
             override fun previewSized() = Unit
-            override fun previewStarted() = applyZoom()
+            override fun previewStarted() {
+                Log.d("QrScan", "previewStarted, applying zoom=$zoom")
+                applyZoom()
+            }
             override fun previewStopped() = Unit
-            override fun cameraError(exception: Exception) = Unit
+            override fun cameraError(exception: Exception) {
+                Log.w("QrScan", "cameraError", exception)
+            }
             override fun cameraClosed() = Unit
         })
         return content
@@ -41,13 +61,20 @@ class QrScanActivity : CaptureActivity() {
 
     private fun applyZoom() {
         val currentZoom = zoom
+        Log.d("QrScan", "applyZoom request=$currentZoom")
         decorated.changeCameraParameters { parameters ->
             if (parameters.isZoomSupported) {
                 val max = parameters.maxZoom
                 if (max > 0) {
                     val fraction = ((currentZoom - 1f) / (MAX_ZOOM - 1f)).coerceIn(0f, 1f)
-                    parameters.zoom = (fraction * max).toInt().coerceIn(0, max)
+                    val value = (fraction * max).toInt().coerceIn(0, max)
+                    parameters.zoom = value
+                    Log.d("QrScan", "camera zoom max=$max set=$value")
+                } else {
+                    Log.d("QrScan", "camera maxZoom=0")
                 }
+            } else {
+                Log.d("QrScan", "camera zoom unsupported")
             }
             parameters
         }

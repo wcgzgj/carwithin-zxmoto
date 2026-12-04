@@ -15,7 +15,7 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
     NINEBOT_SEVEN("九号 7 寸（实验）", StreamProfile.sevenInch()),
     TAILING("台铃 4.3 寸", StreamProfile.tailing43()),
     ZEEHO("极核 6.2 寸", StreamProfile.zeeho62()),
-    ZXMOTO("张雪 820（实验）", StreamProfile.zxmoto()),
+    ZXMOTO("张雪 820", StreamProfile.zxmoto()),
     ZXMOTO_500("张雪 500RR", StreamProfile.zxmoto500());
 
     /** 张雪由手机连仪表热点后主动建 TCP，不走 Wi-Fi Direct。 */
