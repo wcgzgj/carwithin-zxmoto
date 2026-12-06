@@ -23,12 +23,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
@@ -36,10 +36,17 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.remember
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ShortNavigationBar
 import androidx.compose.material3.ShortNavigationBarItem
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -83,12 +90,9 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.Image
@@ -96,7 +100,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.graphics.Brush
@@ -124,7 +127,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.platform.LocalDensity
 class MainActivity : ComponentActivity() {
     private var projection by mutableStateOf<ProjectionService?>(null)
     private var wifiPermissionDenied by mutableStateOf(false)
@@ -249,6 +251,7 @@ class MainActivity : ComponentActivity() {
 
     private enum class Page { HOME, SETTINGS, OUTPUT, ABOUT, DIAGNOSTICS, FULLSCREEN }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun Interface() {
         var page by rememberSaveable { mutableStateOf(Page.HOME) }
@@ -267,7 +270,6 @@ class MainActivity : ComponentActivity() {
         val service = projection
         val state = service?.state?.collectAsState()?.value ?: ProjectionState()
         val pageState = rememberSaveableStateHolder()
-        val shortScreen = LocalConfiguration.current.screenHeightDp < 500
         val idle = service != null && !state.carLifeRunning && !state.outputRunning && !state.connecting
         fun back() {
             page = when (page) {
@@ -295,35 +297,44 @@ class MainActivity : ComponentActivity() {
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 topBar = {
-                    if (page != Page.HOME || !shortScreen) {
-                        Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
-                            .statusBarsPadding().heightIn(min = if (shortScreen) 46.dp else 58.dp)
-                            .padding(horizontal = 16.dp)) {
-                            val title = when (page) {
-                                Page.HOME -> "投屏"
-                                Page.SETTINGS -> "设置"
-                                Page.OUTPUT -> "输出设置"
-                                Page.ABOUT -> "关于"
-                                Page.DIAGNOSTICS -> "诊断与实验"
-                                Page.FULLSCREEN -> "CarLife"
-                            }
-                            Text(title, modifier = Modifier.align(Alignment.Center).padding(horizontal = 56.dp),
-                                textAlign = TextAlign.Center,
-                                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            if (page != Page.HOME && page != Page.SETTINGS) {
-                                NavigationButton(Icons.AutoMirrored.Outlined.ArrowBack, "返回",
-                                    Modifier.align(Alignment.CenterStart), onClick = ::back)
-                            }
-                            when (page) {
-                                Page.SETTINGS -> NavigationButton(Icons.Outlined.Check, "完成",
-                                    Modifier.align(Alignment.CenterEnd), primary = true, onClick = ::back)
-                                else -> Unit
-                            }
+                    if (page != Page.HOME) {
+                        val title = when (page) {
+                            Page.HOME -> "投屏"
+                            Page.SETTINGS -> "设置"
+                            Page.OUTPUT -> "输出设置"
+                            Page.ABOUT -> "关于"
+                            Page.DIAGNOSTICS -> "诊断与实验"
+                            Page.FULLSCREEN -> "CarLife"
+                        }
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                        TopAppBar(
+                            modifier = Modifier.widthIn(max = 680.dp).fillMaxWidth(),
+                            title = {
+                                Text(title, style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.SemiBold)
+                            },
+                            navigationIcon = {
+                                if (page != Page.SETTINGS) IconButton(onClick = ::back) {
+                                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回")
+                                }
+                            },
+                            actions = {
+                                if (page == Page.SETTINGS) TextButton(onClick = ::back) {
+                                    Text("完成", style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.primary)
+                                }
+                            },
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = MaterialTheme.colorScheme.background,
+                                titleContentColor = MaterialTheme.colorScheme.onBackground,
+                                navigationIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                        )
                         }
                     }
                 },
                 bottomBar = {
-                    ShortNavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    ShortNavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
                         ShortNavigationBarItem(
                             selected = page == Page.HOME,
                             onClick = { page = Page.HOME },
@@ -373,8 +384,10 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         } else {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                         Column(
-                            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                            Modifier.widthIn(max = 680.dp).fillMaxWidth().fillMaxHeight()
+                                .verticalScroll(rememberScrollState())
                                 .padding(horizontal = 20.dp, vertical = 18.dp),
                             verticalArrangement = Arrangement.spacedBy(22.dp),
                         ) {
@@ -519,6 +532,7 @@ class MainActivity : ComponentActivity() {
                                 Page.FULLSCREEN -> Unit
                             }
                         }
+                            }
                         }
                     }
                 }
@@ -568,10 +582,15 @@ class MainActivity : ComponentActivity() {
                 openCarPlus(this@MainActivity, service)
             }
         }
-        BoxWithConstraints(modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            modifier.fillMaxSize()
+                .background(Brush.verticalGradient(listOf(UiColor(0xFF0B1622), colors.background)))
+        ) {
             val compactWidth = maxWidth < 420.dp
-            // 折叠外屏横屏 / 小屏横屏：高度是瓶颈，预览放左、操作放右，首屏即可完成主要操作。
-            val shortLandscape = maxHeight < 520.dp && maxWidth > maxHeight
+            // 横屏或高度偏小的窗口：预览放左、操作放右，首屏即可完成主要操作。
+            val shortLandscape = maxHeight < 640.dp && maxWidth > maxHeight
+            val tightHeight = maxHeight < 700.dp
+            val showHintInWide = maxHeight >= 420.dp
             if (shortLandscape) {
                 Row(
                     Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
@@ -584,36 +603,41 @@ class MainActivity : ComponentActivity() {
                     )
                     Column(
                         Modifier.weight(0.9f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         CompactHeader(running, carPlusAvailable)
                         Text(
                             "${state.width}×${state.height} · ${state.fps} FPS · H.264",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelMedium,
                             color = colors.onSurfaceVariant,
                             maxLines = 1,
                         )
                         PrimaryAction(running, carPlusAvailable, compact = true, onClick = startOrStop)
-                        OutputCard(state, showOutput, compact = true)
+                        OutputCard(state, showOutput, compact = true, connectionLines = 1)
+                        if (state.model.directTcp && showHintInWide) BluetoothHint()
                     }
                 }
             } else {
                 Column(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                        .background(Brush.verticalGradient(listOf(UiColor(0xFF081426), colors.background)))
                         .padding(horizontal = 20.dp, vertical = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (compactWidth) 12.dp else 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (compactWidth || tightHeight) 12.dp else 16.dp),
                 ) {
                     HomeHeader(running, carPlusAvailable, compactWidth)
                     PreviewCard(
                         service, state, running, showLiveSurface, fullScreen,
-                        height = if (compactWidth) 160.dp else 220.dp, compact = compactWidth,
+                        height = when {
+                            compactWidth -> 160.dp
+                            tightHeight -> 180.dp
+                            else -> 220.dp
+                        },
+                        compact = compactWidth,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    MetricsCard(state)
-                    PrimaryAction(running, carPlusAvailable, compact = false, onClick = startOrStop)
-                    OutputCard(state, showOutput, compact = false)
-                    if (state.model.directTcp) BluetoothHint()
+                    MetricsRow(state)
+                    PrimaryAction(running, carPlusAvailable, compact = compactWidth, onClick = startOrStop)
+                    OutputCard(state, showOutput, compact = compactWidth)
+                    if (state.model.directTcp && !tightHeight) BluetoothHint()
                 }
             }
         }
@@ -623,8 +647,15 @@ class MainActivity : ComponentActivity() {
     private fun HomeHeader(running: Boolean, carPlusAvailable: Boolean, compact: Boolean) {
         val colors = MaterialTheme.colorScheme
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null, tint = colors.primary,
-                modifier = Modifier.size(if (compact) 24.dp else 28.dp))
+            Box(
+                Modifier.size(if (compact) 40.dp else 44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.primary.copy(alpha = 0.10f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null, tint = colors.primary,
+                    modifier = Modifier.size(if (compact) 21.dp else 23.dp))
+            }
             Column(Modifier.weight(1f)) {
                 Text("ZXMOTO 820",
                     style = if (compact) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineMedium,
@@ -648,7 +679,7 @@ class MainActivity : ComponentActivity() {
         val colors = MaterialTheme.colorScheme
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text("ZXMOTO 820", style = MaterialTheme.typography.titleMedium,
+                Text("ZXMOTO 820", style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold, color = colors.onBackground)
                 Text(if (running) "Car+ 正在投送" else "CarLife · 手机互联投屏",
                     style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
@@ -677,18 +708,18 @@ class MainActivity : ComponentActivity() {
     ) {
         val colors = MaterialTheme.colorScheme
         Surface(
-            shape = RoundedCornerShape(if (compact) 20.dp else 28.dp),
-            color = colors.surface,
-            border = BorderStroke(1.dp, colors.outlineVariant),
+            shape = RoundedCornerShape(if (compact) 20.dp else 24.dp),
+            color = colors.surfaceContainerLow,
             modifier = modifier,
         ) {
-            Column(Modifier.padding(if (compact) 8.dp else 12.dp),
-                verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
+            Column(Modifier.padding(if (compact) 10.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(7.dp).background(if (running) colors.primary else colors.onSurfaceVariant, CircleShape))
+                    Box(Modifier.size(6.dp).background(if (running) colors.primary else colors.onSurfaceVariant, CircleShape))
                     Spacer(Modifier.width(8.dp))
                     Text(if (running) "Car+ 画面" else "Car+ 未连接",
-                        style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (running) colors.onSurface else colors.onSurfaceVariant)
                     Spacer(Modifier.weight(1f))
                     if (running) TextButton(
                         onClick = fullScreen,
@@ -698,8 +729,8 @@ class MainActivity : ComponentActivity() {
                 Box(
                     Modifier.fillMaxWidth()
                         .then(if (height != null) Modifier.height(height) else Modifier.weight(1f))
-                        .clip(RoundedCornerShape(if (compact) 14.dp else 20.dp))
-                        .background(UiColor(0xFF030712)),
+                        .clip(RoundedCornerShape(if (compact) 14.dp else 18.dp))
+                        .background(UiColor(0xFF04080F)),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (running && showLiveSurface) {
@@ -712,9 +743,16 @@ class MainActivity : ComponentActivity() {
                         }
                     } else {
                         Column(horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null,
-                                tint = colors.onSurfaceVariant, modifier = Modifier.size(if (compact) 26.dp else 32.dp))
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                Modifier.size(if (compact) 38.dp else 44.dp)
+                                    .background(colors.primary.copy(alpha = 0.08f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null,
+                                    tint = colors.primary.copy(alpha = 0.75f),
+                                    modifier = Modifier.size(if (compact) 20.dp else 22.dp))
+                            }
                             Text(if (running) "等待 Car+ 画面" else "启动后在此预览",
                                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         }
@@ -722,28 +760,30 @@ class MainActivity : ComponentActivity() {
                 }
                 if (!compact && height != null) {
                     Text(state.source, style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
     }
 
     @Composable
-    private fun MetricsCard(state: ProjectionState) {
+    private fun MetricsRow(state: ProjectionState) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MetricChip("画布", "${state.width}×${state.height}", Modifier.weight(1f))
+            MetricChip("帧率", "${state.fps} FPS", Modifier.weight(1f))
+            MetricChip("编码", "H.264", Modifier.weight(1f))
+        }
+    }
+
+    @Composable
+    private fun MetricChip(label: String, value: String, modifier: Modifier = Modifier) {
         val colors = MaterialTheme.colorScheme
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = colors.surface,
-            border = BorderStroke(1.dp, colors.outlineVariant),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Metric("画布", "${state.width}×${state.height}", Modifier.weight(1f))
-                MetricDivider()
-                Metric("帧率", "${state.fps} FPS", Modifier.weight(1f))
-                MetricDivider()
-                Metric("编码", "H.264", Modifier.weight(1f))
+        Surface(modifier, shape = RoundedCornerShape(16.dp), color = colors.surfaceContainerLow) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(label, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                Text(value, style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold, color = colors.onSurface, maxLines = 1)
             }
         }
     }
@@ -754,11 +794,14 @@ class MainActivity : ComponentActivity() {
         Button(
             onClick = onClick,
             enabled = running || carPlusAvailable,
-            modifier = Modifier.fillMaxWidth().heightIn(min = if (compact) 48.dp else 56.dp),
-            shape = RoundedCornerShape(if (compact) 14.dp else 18.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (running) colors.error else colors.primary,
-                contentColor = if (running) colors.onError else colors.onPrimary,
+            modifier = Modifier.fillMaxWidth().heightIn(min = if (compact) 50.dp else 54.dp),
+            shape = RoundedCornerShape(if (compact) 16.dp else 18.dp),
+            colors = if (running) ButtonDefaults.buttonColors(
+                containerColor = colors.errorContainer,
+                contentColor = colors.onErrorContainer,
+            ) else ButtonDefaults.buttonColors(
+                containerColor = colors.primary,
+                contentColor = colors.onPrimary,
             ),
         ) {
             Icon(if (running) ImageVector.vectorResource(R.drawable.ic_stop_screen)
@@ -770,31 +813,43 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun OutputCard(state: ProjectionState, showOutput: () -> Unit, compact: Boolean) {
+    private fun OutputCard(
+        state: ProjectionState,
+        showOutput: () -> Unit,
+        compact: Boolean,
+        connectionLines: Int = 2,
+    ) {
         val colors = MaterialTheme.colorScheme
         Surface(
-            shape = RoundedCornerShape(if (compact) 14.dp else 18.dp),
-            color = colors.surface,
-            border = BorderStroke(1.dp, colors.outlineVariant),
+            shape = RoundedCornerShape(if (compact) 16.dp else 20.dp),
+            color = colors.surfaceContainerLow,
             modifier = Modifier.fillMaxWidth().clickable { showOutput() },
         ) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = if (compact) 8.dp else 12.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("当前输出", style = MaterialTheme.typography.labelMedium,
-                        color = colors.onSurfaceVariant)
-                    Spacer(Modifier.weight(1f))
-                    Text(state.model.title, style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurface)
-                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null,
-                        tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            Row(
+                Modifier.padding(horizontal = 16.dp, vertical = if (compact) 10.dp else 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    Modifier.size(if (compact) 32.dp else 36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.primary.copy(alpha = 0.10f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null,
+                        tint = colors.primary, modifier = Modifier.size(if (compact) 17.dp else 19.dp))
                 }
-                Text(state.connection, style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant, maxLines = if (compact) 1 else 2,
-                    overflow = TextOverflow.Ellipsis)
-                if (!compact && state.output.isNotBlank()) Text(state.output,
-                    style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("当前输出", style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant)
+                    Text(state.model.title, style = MaterialTheme.typography.bodyLarge,
+                        color = colors.onSurface)
+                    Text(state.connection, style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant, maxLines = connectionLines,
+                        overflow = TextOverflow.Ellipsis)
+                }
+                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null,
+                    tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -816,31 +871,18 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun StatusPill(text: String, active: Boolean) {
         val colors = MaterialTheme.colorScheme
-        Surface(color = if (active) colors.primaryContainer else colors.surfaceVariant,
-            shape = RoundedCornerShape(50)) {
-            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        Surface(
+            color = if (active) colors.primary.copy(alpha = 0.10f) else colors.surfaceContainerHigh,
+            shape = RoundedCornerShape(50),
+        ) {
+            Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(6.dp).background(if (active) colors.primary else colors.onSurfaceVariant, CircleShape))
                 Text(text, style = MaterialTheme.typography.labelSmall,
-                    color = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant)
+                    color = if (active) colors.primary else colors.onSurfaceVariant)
             }
         }
-    }
-
-    @Composable
-    private fun Metric(label: String, value: String, modifier: Modifier = Modifier) {
-        val colors = MaterialTheme.colorScheme
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-            Text(value, style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold, color = colors.onSurface)
-        }
-    }
-
-    @Composable
-    private fun MetricDivider() {
-        Box(Modifier.width(1.dp).height(26.dp).background(MaterialTheme.colorScheme.outlineVariant))
     }
 
     @Composable
@@ -890,7 +932,13 @@ class MainActivity : ComponentActivity() {
             Rule()
             Setting(Icons.Outlined.Build, Gray, "显示区域", enabled = !state.outputRunning) { editingArea = true }
             Rule()
-            Setting(Icons.Outlined.CheckCircle, Blue, state.connection)
+            Setting(
+                if (state.connected) Icons.Outlined.CheckCircle else Icons.Outlined.Search,
+                if (state.connected) Green else Blue,
+                "连接状态",
+                detail = state.connection,
+                chevron = false,
+            )
             if (state.model.directTcp) {
                 Rule()
                 Setting(Icons.Outlined.LocationOn, Indigo, "仪表地址", service.instrumentAddress(),
@@ -1243,38 +1291,28 @@ class MainActivity : ComponentActivity() {
 }
 
 
-private val Blue = UiColor(0xFF317BE6)
-private val Indigo = UiColor(0xFF584CE2)
-private val Orange = UiColor(0xFFB9500D)
-private val Red = UiColor(0xFFBA3650)
-private val Purple = UiColor(0xFF9E33B7)
-private val Green = UiColor(0xFF357E46)
-private val Gray = UiColor(0xFF686870)
-
-@Composable
-private fun NavigationButton(
-    icon: ImageVector, label: String, modifier: Modifier = Modifier, primary: Boolean = false, onClick: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    IconButton(onClick, modifier.size(48.dp), colors = IconButtonDefaults.iconButtonColors(
-        containerColor = if (primary) colors.primary else colors.surface,
-        contentColor = if (primary) colors.onPrimary else colors.onSurface,
-    )) { Icon(icon, label) }
-}
+private val Blue = UiColor(0xFF9CC7FF)
+private val Indigo = UiColor(0xFFC4B5FD)
+private val Orange = UiColor(0xFFFFD28A)
+private val Red = UiColor(0xFFFFA8A8)
+private val Purple = UiColor(0xFFE0B6FF)
+private val Green = UiColor(0xFF9BE7C4)
+private val Gray = UiColor(0xFFA6B3C4)
 
 @Composable
 internal fun Group(
     title: String? = null,
-    titleStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.titleSmall,
+    titleStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.labelLarge,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (title != null) Text(title, Modifier.padding(horizontal = 4.dp),
-            style = titleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            style = titleStyle, color = colors.onSurfaceVariant)
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         ) {
             Column(Modifier.fillMaxWidth(), content = content)
         }
@@ -1282,8 +1320,10 @@ internal fun Group(
 }
 
 @Composable
-private fun Rule() = HorizontalDivider(Modifier.padding(start = 65.dp, end = 18.dp),
-    color = MaterialTheme.colorScheme.outlineVariant)
+private fun Rule() = HorizontalDivider(
+    Modifier.padding(start = 66.dp, end = 16.dp),
+    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+)
 
 @Composable
 private fun Setting(
@@ -1291,41 +1331,53 @@ private fun Setting(
     enabled: Boolean = true, external: Boolean = false, trailing: (@Composable () -> Unit)? = null,
     selector: Boolean = false, chevron: Boolean = true, onClick: (() -> Unit)? = null,
 ) {
-    val action = if (onClick == null) Modifier else Modifier.clickable(enabled = enabled, onClick = onClick)
     val colors = MaterialTheme.colorScheme
-    val detailBelow = LocalDensity.current.fontScale >= 1.3f
-    BoxWithConstraints(Modifier.fillMaxWidth().then(action).heightIn(min = 56.dp)
-        .padding(horizontal = 16.dp, vertical = 10.dp)) {
-        // 窄窗口（折叠外屏）把详情放到第二行，避免标签被挤压/截断。
-        val inlineDetail = !detailBelow && maxWidth >= 340.dp
-        val detailWidth = maxWidth * 0.42f
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(30.dp).background(
-                if (enabled) accent.copy(alpha = 0.16f) else colors.surfaceVariant,
-                RoundedCornerShape(9.dp),
-            ), contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = null, tint = if (enabled) accent else colors.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp))
+    val action = if (onClick == null) Modifier else Modifier.clickable(enabled = enabled, onClick = onClick)
+    val trailingContent: (@Composable () -> Unit)? = when {
+        trailing != null -> trailing
+        onClick != null && enabled && chevron -> {
+            {
+                Icon(
+                    when {
+                        external -> ImageVector.vectorResource(R.drawable.ic_external_link)
+                        selector -> Icons.Outlined.KeyboardArrowDown
+                        else -> Icons.AutoMirrored.Outlined.KeyboardArrowRight
+                    },
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
             }
-            Column(Modifier.weight(1f)) {
-                Text(label, style = MaterialTheme.typography.bodyLarge,
-                    color = if (enabled) colors.onSurface else colors.onSurfaceVariant)
-                if (detail != null && !inlineDetail) Text(detail, style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant)
-            }
-            if (detail != null && inlineDetail) Text(detail, Modifier.widthIn(max = detailWidth),
-                textAlign = TextAlign.End, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-            if (trailing != null) trailing()
-            else if (onClick != null && enabled && chevron) Icon(
-                when {
-                    external -> ImageVector.vectorResource(R.drawable.ic_external_link)
-                    selector -> Icons.Outlined.KeyboardArrowDown
-                    else -> Icons.AutoMirrored.Outlined.KeyboardArrowRight
-                },
-                contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(17.dp),
-            )
         }
+        else -> null
     }
+    ListItem(
+        modifier = Modifier.fillMaxWidth().then(action),
+        colors = ListItemDefaults.colors(containerColor = UiColor.Transparent),
+        leadingContent = {
+            Box(
+                Modifier.size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = if (enabled) accent else colors.onSurfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        },
+        headlineContent = {
+            Text(label, fontWeight = FontWeight.Medium,
+                color = if (enabled) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.65f))
+        },
+        supportingContent = if (detail != null) {
+            { Text(detail, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        } else null,
+        trailingContent = trailingContent,
+    )
 }
 
 private class PreviewView(context: Context, private val service: ProjectionService) :

@@ -11,12 +11,12 @@ private val Sans = FontFamily.SansSerif
 /** 更紧凑的现代排版：标题偏 semibold，正文/标签加大字距，仪表读数更清晰。 */
 val Typography = Typography(
     headlineMedium = TextStyle(
-        fontFamily = Sans, fontWeight = FontWeight.SemiBold, fontSize = 28.sp,
-        lineHeight = 34.sp, letterSpacing = (-0.3).sp,
+        fontFamily = Sans, fontWeight = FontWeight.SemiBold, fontSize = 27.sp,
+        lineHeight = 33.sp, letterSpacing = (-0.4).sp,
     ),
     headlineSmall = TextStyle(
-        fontFamily = Sans, fontWeight = FontWeight.SemiBold, fontSize = 24.sp,
-        lineHeight = 30.sp, letterSpacing = (-0.2).sp,
+        fontFamily = Sans, fontWeight = FontWeight.SemiBold, fontSize = 23.sp,
+        lineHeight = 29.sp, letterSpacing = (-0.3).sp,
     ),
     titleLarge = TextStyle(
         fontFamily = Sans, fontWeight = FontWeight.SemiBold, fontSize = 20.sp,

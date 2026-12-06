@@ -8,36 +8,50 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-/** 暗色仪表盘主题：低亮度、高对比，适合骑行/车载环境。 */
+/**
+ * 深夜座舱配色：低亮度、低饱和、单一薄荷主色。
+ *
+ * 页面背景接近纯黑蓝，卡片使用 surfaceContainer* 的层级色差，而不是 1dp 描边；
+ * 这样在 OLED 上更干净，也更接近 Material 3 的 tonal surface 体系。
+ */
 private val Instrument = darkColorScheme(
-    primary = Color(0xFF7CFFB2),
-    onPrimary = Color(0xFF00210F),
-    primaryContainer = Color(0xFF0C2A1B),
-    onPrimaryContainer = Color(0xFFB9FFD4),
-    secondary = Color(0xFFFFC857),
-    onSecondary = Color(0xFF2A1B00),
-    secondaryContainer = Color(0xFF332400),
-    onSecondaryContainer = Color(0xFFFFE0A3),
-    tertiary = Color(0xFF6FD4FF),
-    onTertiary = Color(0xFF00202B),
-    background = Color(0xFF050A16),
-    onBackground = Color(0xFFE8EDF7),
-    surface = Color(0xFF0C1528),
-    onSurface = Color(0xFFE8EDF7),
-    surfaceVariant = Color(0xFF15213A),
-    onSurfaceVariant = Color(0xFF9AA9C2),
-    outline = Color(0xFF2B3B59),
-    outlineVariant = Color(0xFF1D2A44),
-    error = Color(0xFFFF6B6B),
-    onError = Color(0xFF2A0000),
+    primary = Color(0xFF9BE7C4),
+    onPrimary = Color(0xFF003824),
+    primaryContainer = Color(0xFF143D2E),
+    onPrimaryContainer = Color(0xFFB9F5D7),
+    secondary = Color(0xFFD9C08A),
+    onSecondary = Color(0xFF3A2C00),
+    secondaryContainer = Color(0xFF173B2E),
+    onSecondaryContainer = Color(0xFFB9F5D7),
+    tertiary = Color(0xFF9CC7FF),
+    onTertiary = Color(0xFF00325B),
+    tertiaryContainer = Color(0xFF17324D),
+    onTertiaryContainer = Color(0xFFCFE5FF),
+    background = Color(0xFF070C14),
+    onBackground = Color(0xFFE7EDF6),
+    surface = Color(0xFF0B111B),
+    onSurface = Color(0xFFE7EDF6),
+    surfaceVariant = Color(0xFF141D2A),
+    onSurfaceVariant = Color(0xFF9AA8BC),
+    surfaceContainerLowest = Color(0xFF080D15),
+    surfaceContainerLow = Color(0xFF0D1520),
+    surfaceContainer = Color(0xFF111A26),
+    surfaceContainerHigh = Color(0xFF16202E),
+    surfaceContainerHighest = Color(0xFF1B2736),
+    outline = Color(0xFF344255),
+    outlineVariant = Color(0xFF202C3D),
+    error = Color(0xFFFF8F8F),
+    onError = Color(0xFF3B0909),
+    errorContainer = Color(0xFF3B1518),
+    onErrorContainer = Color(0xFFFFDAD6),
 )
 
 private val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(10.dp),
     small = RoundedCornerShape(14.dp),
     medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(30.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(28.dp),
 )
 
 @Composable

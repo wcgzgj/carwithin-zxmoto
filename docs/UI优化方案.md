@@ -1,8 +1,16 @@
 # UI 优化方案
 
-> v44 已落地方案 A 的暗色仪表盘首页 + D 的实时通知；v45 增加折叠屏 compact 布局、Material 3 ShortNavigationBar 和自定义 typography/shapes。输出/设置/诊断仍为独立页，方案 C 的 BottomSheet 暂未启用，以保证现有功能不回归。
+> v44 已落地方案 A 的暗色仪表盘首页 + D 的实时通知；v45 增加折叠屏 compact 布局、Material 3 ShortNavigationBar 和自定义 typography/shapes；v46 完成 Material 3 视觉重构（TopAppBar / Card / ListItem / 指标 chip、去掉描边、单一薄荷主色、680dp 内容限宽）。输出/设置/诊断仍为独立页，方案 C 的 BottomSheet 暂未启用，以保证现有功能不回归。
 
-当前界面是典型的 Compose 设置列表：功能齐全，但信息密度高、主操作不够突出，输出设置页较长。下面给 4 个现代、低开销的方向，默认推荐 **A（暗色仪表盘）+ D（通知优先）**。
+## v46 实际落地
+
+- 使用 Material 3 stable 组件：`TopAppBar`、`Card`、`ListItem`、`ShortNavigationBar`、`Button`、`Switch`，不引入第三方设计系统。
+- 颜色：`surfaceContainer*` 承担卡片层级；主色 `#9BE7C4`；状态 pill 与导航选中态统一为薄荷色；图标用低饱和 pastel 色。
+- 首页：无顶部栏重复标题；标题区、预览卡、三枚指标 chip、主按钮、当前输出卡；折叠外屏横屏/低高度窗口两栏，内屏竖屏自适应降低预览高度。
+- 设置/输出：左对齐 `TopAppBar`，设置页“完成”为文字按钮；宽屏内容限制 680dp 居中，窄屏全宽。
+- 性能约束不变：预览 SurfaceView、状态 1Hz、无持续动画。
+
+以下保留早期 4 个方向作为后续增量参考。
 
 所有方案都遵守：不引入连续动画/模糊/粒子；预览继续用 `SurfaceView`；FPS/状态最多 1Hz 更新；图标用 vector；不为了“好看”增加每帧 GL/Compose 工作。
 
